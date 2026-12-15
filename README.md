@@ -35,13 +35,13 @@ https://github.com/AZCRONIN/btcpuzzle-deploy
 任何 Debian/Ubuntu 目标机不需要 GitHub 账号、SSH key 或 PAT，一条命令即可克隆并安装（同时确保已安装 git）：
 
 ```bash
-sudo apt-get update -qq && sudo apt-get install -y -qq git && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
+apt-get update -qq && apt-get install -y -qq git && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && /tmp/btcpuzzle-deploy/install-debian.sh
 ```
 
 如果目标机已经安装 git，只需：
 
 ```bash
-git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && /tmp/btcpuzzle-deploy/install-debian.sh
 ```
 
 也可以分步执行：
@@ -49,8 +49,10 @@ git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuz
 ```bash
 git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy
 cd /tmp/btcpuzzle-deploy
-sudo ./install-debian.sh
+./install-debian.sh
 ```
+
+说明：`install-debian.sh` 和 `deploy-preset.sh` 会自行判断权限；root 用户直接运行，非 root 且系统有 `sudo` 时自动提权。root 机器没装 `sudo` 不影响。上面的 `apt-get` 示例默认 root；非 root 用户请在 `apt-get` 前加 `sudo`。
 
 ### 零填写部署（加密预设）
 
@@ -64,13 +66,13 @@ sudo ./install-debian.sh
 已安装 git 的目标 Debian 一条命令：
 
 ```bash
-git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/deploy-preset.sh
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && /tmp/btcpuzzle-deploy/deploy-preset.sh
 ```
 
 如果目标机还没装 git：
 
 ```bash
-sudo apt-get update -qq && sudo apt-get install -y -qq git && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/deploy-preset.sh
+apt-get update -qq && apt-get install -y -qq git && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && /tmp/btcpuzzle-deploy/deploy-preset.sh
 ```
 
 运行后会提示输入一次 `Preset passphrase`（不回显），然后自动完成安装，不再询问令牌或通知配置：
@@ -81,8 +83,39 @@ sudo apt-get update -qq && sudo apt-get install -y -qq git && git clone --depth 
 - 只有中心节点（8.22）需要加 `--with-bot`，其他 worker 节点不加：
 
 ```bash
-git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/deploy-preset.sh --with-bot
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && /tmp/btcpuzzle-deploy/deploy-preset.sh --with-bot
 ```
+
+部署时可手动覆盖线程数，不需要重新加密预设：
+
+```bash
+# 2 核机器只想跑 1 线程
+/tmp/btcpuzzle-deploy/deploy-preset.sh --threads 1
+
+# 16 核机器想跑 6 或 10 线程
+/tmp/btcpuzzle-deploy/deploy-preset.sh --threads 6
+/tmp/btcpuzzle-deploy/deploy-preset.sh --threads 10
+
+# 0 表示使用全部逻辑 CPU
+/tmp/btcpuzzle-deploy/deploy-preset.sh --threads 0
+```
+
+`--threads` 优先于加密预设里的 `cpu_threads=auto`。如果之前已经执行过 `git clone` 且 `/tmp/btcpuzzle-deploy` 已存在，不要重复克隆到同一目录，先更新再运行：
+
+```bash
+git -C /tmp/btcpuzzle-deploy pull --ff-only
+/tmp/btcpuzzle-deploy/deploy-preset.sh --threads 1
+```
+
+已安装机器想修改线程数，不需要重新安装，编辑 `/opt/btcpuzzle-data/pool.conf` 后重启服务即可：
+
+```bash
+sed -i 's/^cpu_threads=.*/cpu_threads=6/' /opt/btcpuzzle-data/pool.conf
+systemctl restart btcpuzzle.service
+journalctl -u btcpuzzle.service -n 20 --no-pager -o cat
+```
+
+`cpu_threads` 是工作线程数：例如 2 核设 `1` 或 `2`，16 核设 `6`、`10` 或 `16`；`0` 表示全部逻辑线程。
 
 预设密码不保存在仓库中，请保存在密码管理器里；`deploy-preset.sh` 解密后只在 root-only 临时目录短暂生成明文配置，安装完成即删除。如果需要在自动化脚本里免交互，可通过环境变量 `BTCPUZZLE_PRESET_PASSPHRASE` 传入（不建议写进 shell 历史）。
 
@@ -100,7 +133,7 @@ git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuz
 在同一条命令加 `--with-bot` 可同时安装 Telegram 状态机器人，但**同一个 Bot Token 只应在一台机器上运行机器人**：
 
 ```bash
-sudo ./install-debian.sh --with-bot
+./install-debian.sh --with-bot
 ```
 
 已有配置的机器再次运行安装器会保留令牌、Telegram、worker 等设置，只更新脚本和服务；要重新填写配置加 `--reconfigure`。查询 GPU 检测结果但不安装：
@@ -112,7 +145,7 @@ sudo ./install-debian.sh --with-bot
 无交互批量部署可以设置环境变量，例如：
 
 ```bash
-sudo BTCPUZZLE_USER_TOKEN='...' \
+BTCPUZZLE_USER_TOKEN='...' \
   BTCPUZZLE_WORKER_NAME='rig2' \
   BTCPUZZLE_TELEGRAM_TOKEN='...' \
   BTCPUZZLE_TELEGRAM_CHAT_ID='...' \

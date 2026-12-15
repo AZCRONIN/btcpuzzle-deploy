@@ -10,6 +10,7 @@ RECONFIGURE=0
 NONINTERACTIVE=0
 DETECT_ONLY=0
 PRESET_FILE=""
+THREADS_OVERRIDE="${BTCPUZZLE_THREADS:-}"
 ORIG_ARGS=("$@")
 
 usage() {
@@ -28,6 +29,7 @@ Options:
   --reconfigure    Ask for settings again instead of reusing existing pool.conf values.
   --preset FILE    Read pre-filled settings from FILE (e.g. decrypted preset config).
                    Skips token/Telegram prompts; backend=ask only prompts if a GPU is found.
+  --threads N      CPU worker threads (0 = all logical CPUs). Overrides preset/env.
   --non-interactive  Do not prompt; read values from environment variables.
   --detect-only    Only print detected CPU/GPU and exit.
   -h, --help       Show this help.
@@ -37,7 +39,7 @@ Environment variables for non-interactive mode:
   BTCPUZZLE_WORKER_NAME      Worker name (default: sanitized hostname)
   BTCPUZZLE_PUZZLE           Puzzle number (default: 71)
   BTCPUZZLE_BACKEND          cpu, auto, cuda or opencl (default: detected)
-  BTCPUZZLE_THREADS          CPU threads, 0 = all (default: half of nproc)
+  BTCPUZZLE_THREADS          CPU threads, 0 = all (overrides preset; default: half of nproc)
   BTCPUZZLE_TELEGRAM_TOKEN   Telegram bot token (optional)
   BTCPUZZLE_TELEGRAM_CHAT_ID Telegram chat id (required if bot token is set)
   BTCPUZZLE_API_SHARE_URL    HTTPS webhook URL (optional)
@@ -68,6 +70,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     --preset=*)
       PRESET_FILE="${1#*=}"
+      shift
+      ;;
+    --threads)
+      [[ $# -ge 2 ]] || die "--threads requires a value"
+      THREADS_OVERRIDE="$2"
+      shift 2
+      ;;
+    --threads=*)
+      THREADS_OVERRIDE="${1#*=}"
       shift
       ;;
     -h|--help) usage; exit 0 ;;
@@ -265,7 +276,7 @@ if [[ "$USE_PRESET" -eq 1 ]]; then
   WORKER="$PRESET_WORKER"
   PUZZLE="${PRESET_PUZZLE:-71}"
   BACKEND="$PRESET_BACKEND"
-  THREADS="$PRESET_THREADS"
+  THREADS="${THREADS_OVERRIDE:-$PRESET_THREADS}"
   TG_TOKEN="$PRESET_TG_TOKEN"
   TG_CHAT="$PRESET_TG_CHAT"
   WEBHOOK="$PRESET_WEBHOOK"
@@ -277,7 +288,7 @@ else
   WORKER="${BTCPUZZLE_WORKER_NAME:-$EXISTING_WORKER}"
   PUZZLE="${BTCPUZZLE_PUZZLE:-${EXISTING_PUZZLE:-71}}"
   BACKEND="${BTCPUZZLE_BACKEND:-$EXISTING_BACKEND}"
-  THREADS="${BTCPUZZLE_THREADS:-$EXISTING_THREADS}"
+  THREADS="${THREADS_OVERRIDE:-$EXISTING_THREADS}"
   TG_TOKEN="${BTCPUZZLE_TELEGRAM_TOKEN:-$EXISTING_TG_TOKEN}"
   TG_CHAT="${BTCPUZZLE_TELEGRAM_CHAT_ID:-$EXISTING_TG_CHAT}"
   WEBHOOK="${BTCPUZZLE_API_SHARE_URL:-$EXISTING_WEBHOOK}"
