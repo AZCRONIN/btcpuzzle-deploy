@@ -9,6 +9,7 @@ WITH_BOT=0
 RECONFIGURE=0
 NONINTERACTIVE=0
 DETECT_ONLY=0
+PRESET_FILE=""
 ORIG_ARGS=("$@")
 
 usage() {
@@ -25,6 +26,8 @@ Options:
   --with-bot       Also install/enable btcpuzzle-bot.service (Telegram status bot).
                    Run the bot on only ONE machine for a given Bot Token.
   --reconfigure    Ask for settings again instead of reusing existing pool.conf values.
+  --preset FILE    Read pre-filled settings from FILE (e.g. decrypted preset config).
+                   Skips token/Telegram prompts; backend=ask only prompts if a GPU is found.
   --non-interactive  Do not prompt; read values from environment variables.
   --detect-only    Only print detected CPU/GPU and exit.
   -h, --help       Show this help.
@@ -58,6 +61,15 @@ while [[ $# -gt 0 ]]; do
     --reconfigure) RECONFIGURE=1; shift ;;
     --non-interactive) NONINTERACTIVE=1; shift ;;
     --detect-only) DETECT_ONLY=1; shift ;;
+    --preset)
+      [[ $# -ge 2 ]] || die "--preset requires a file path"
+      PRESET_FILE="$2"
+      shift 2
+      ;;
+    --preset=*)
+      PRESET_FILE="${1#*=}"
+      shift
+      ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
@@ -149,12 +161,14 @@ fi
 
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
 chmod 700 "$DATA_DIR"
-install -m 755 "$REPO_DIR/btcpuzzle-launcher.sh" "$INSTALL_DIR/btcpuzzle-launcher.sh"
-install -m 644 "$REPO_DIR/README.md" "$INSTALL_DIR/README.md"
-install -m 644 "$REPO_DIR/pool.conf.example" "$INSTALL_DIR/pool.conf.example"
-install -m 644 "$REPO_DIR/btcpuzzle.service.example" "$INSTALL_DIR/btcpuzzle.service.example"
-install -m 644 "$REPO_DIR/btcpuzzle-bot.service.example" "$INSTALL_DIR/btcpuzzle-bot.service.example"
-install -m 755 "$REPO_DIR/btcpuzzle-bot.py" "$INSTALL_DIR/btcpuzzle-bot.py"
+if [[ "$REPO_DIR" != "$INSTALL_DIR" ]]; then
+  install -m 755 "$REPO_DIR/btcpuzzle-launcher.sh" "$INSTALL_DIR/btcpuzzle-launcher.sh"
+  install -m 644 "$REPO_DIR/README.md" "$INSTALL_DIR/README.md"
+  install -m 644 "$REPO_DIR/pool.conf.example" "$INSTALL_DIR/pool.conf.example"
+  install -m 644 "$REPO_DIR/btcpuzzle.service.example" "$INSTALL_DIR/btcpuzzle.service.example"
+  install -m 644 "$REPO_DIR/btcpuzzle-bot.service.example" "$INSTALL_DIR/btcpuzzle-bot.service.example"
+  install -m 755 "$REPO_DIR/btcpuzzle-bot.py" "$INSTALL_DIR/btcpuzzle-bot.py"
+fi
 
 conf_value() {
   local file="$1" key="$2" line
@@ -174,6 +188,8 @@ EXISTING_TG_TOKEN=""
 EXISTING_TG_CHAT=""
 EXISTING_WEBHOOK=""
 EXISTING_PUBKEY=""
+EXISTING_SAVE_KEY=""
+EXISTING_CUSTOM_RANGE=""
 
 if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_TOKEN="$(conf_value "$CONF" user_token)"
@@ -185,6 +201,8 @@ if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_TG_CHAT="$(conf_value "$CONF" telegram_chat_id)"
   EXISTING_WEBHOOK="$(conf_value "$CONF" api_share_url)"
   EXISTING_PUBKEY="$(conf_value "$CONF" public_key)"
+  EXISTING_SAVE_KEY="$(conf_value "$CONF" save_key)"
+  EXISTING_CUSTOM_RANGE="$(conf_value "$CONF" custom_range)"
 fi
 
 ask() {
@@ -213,17 +231,62 @@ ask_secret() {
   fi
 }
 
-TOKEN="${BTCPUZZLE_USER_TOKEN:-$EXISTING_TOKEN}"
-WORKER="${BTCPUZZLE_WORKER_NAME:-$EXISTING_WORKER}"
-PUZZLE="${BTCPUZZLE_PUZZLE:-${EXISTING_PUZZLE:-71}}"
-BACKEND="${BTCPUZZLE_BACKEND:-$EXISTING_BACKEND}"
-THREADS="${BTCPUZZLE_THREADS:-$EXISTING_THREADS}"
-TG_TOKEN="${BTCPUZZLE_TELEGRAM_TOKEN:-$EXISTING_TG_TOKEN}"
-TG_CHAT="${BTCPUZZLE_TELEGRAM_CHAT_ID:-$EXISTING_TG_CHAT}"
-WEBHOOK="${BTCPUZZLE_API_SHARE_URL:-$EXISTING_WEBHOOK}"
-PUBKEY="${EXISTING_PUBKEY:-}"
+USE_PRESET=0
+PRESET_TOKEN=""
+PRESET_WORKER=""
+PRESET_PUZZLE=""
+PRESET_BACKEND=""
+PRESET_THREADS=""
+PRESET_TG_TOKEN=""
+PRESET_TG_CHAT=""
+PRESET_WEBHOOK=""
+PRESET_PUBKEY=""
+PRESET_SAVE_KEY=""
+PRESET_CUSTOM_RANGE=""
 
-if [[ "$NONINTERACTIVE" -eq 0 ]]; then
+if [[ -n "$PRESET_FILE" ]]; then
+  [[ -f "$PRESET_FILE" ]] || die "Preset file not found: $PRESET_FILE"
+  USE_PRESET=1
+  PRESET_TOKEN="$(conf_value "$PRESET_FILE" user_token)"
+  PRESET_WORKER="$(conf_value "$PRESET_FILE" worker_name)"
+  PRESET_PUZZLE="$(conf_value "$PRESET_FILE" target_puzzle)"
+  PRESET_BACKEND="$(conf_value "$PRESET_FILE" backend)"
+  PRESET_THREADS="$(conf_value "$PRESET_FILE" cpu_threads)"
+  PRESET_TG_TOKEN="$(conf_value "$PRESET_FILE" telegram_token)"
+  PRESET_TG_CHAT="$(conf_value "$PRESET_FILE" telegram_chat_id)"
+  PRESET_WEBHOOK="$(conf_value "$PRESET_FILE" api_share_url)"
+  PRESET_PUBKEY="$(conf_value "$PRESET_FILE" public_key)"
+  PRESET_SAVE_KEY="$(conf_value "$PRESET_FILE" save_key)"
+  PRESET_CUSTOM_RANGE="$(conf_value "$PRESET_FILE" custom_range)"
+fi
+
+if [[ "$USE_PRESET" -eq 1 ]]; then
+  TOKEN="$PRESET_TOKEN"
+  WORKER="$PRESET_WORKER"
+  PUZZLE="${PRESET_PUZZLE:-71}"
+  BACKEND="$PRESET_BACKEND"
+  THREADS="$PRESET_THREADS"
+  TG_TOKEN="$PRESET_TG_TOKEN"
+  TG_CHAT="$PRESET_TG_CHAT"
+  WEBHOOK="$PRESET_WEBHOOK"
+  PUBKEY="$PRESET_PUBKEY"
+  SAVE_KEY="${PRESET_SAVE_KEY:-false}"
+  CUSTOM_RANGE="${PRESET_CUSTOM_RANGE:-none}"
+else
+  TOKEN="${BTCPUZZLE_USER_TOKEN:-$EXISTING_TOKEN}"
+  WORKER="${BTCPUZZLE_WORKER_NAME:-$EXISTING_WORKER}"
+  PUZZLE="${BTCPUZZLE_PUZZLE:-${EXISTING_PUZZLE:-71}}"
+  BACKEND="${BTCPUZZLE_BACKEND:-$EXISTING_BACKEND}"
+  THREADS="${BTCPUZZLE_THREADS:-$EXISTING_THREADS}"
+  TG_TOKEN="${BTCPUZZLE_TELEGRAM_TOKEN:-$EXISTING_TG_TOKEN}"
+  TG_CHAT="${BTCPUZZLE_TELEGRAM_CHAT_ID:-$EXISTING_TG_CHAT}"
+  WEBHOOK="${BTCPUZZLE_API_SHARE_URL:-$EXISTING_WEBHOOK}"
+  PUBKEY="${EXISTING_PUBKEY:-}"
+  SAVE_KEY="${EXISTING_SAVE_KEY:-false}"
+  CUSTOM_RANGE="${EXISTING_CUSTOM_RANGE:-none}"
+fi
+
+if [[ "$USE_PRESET" -eq 0 && "$NONINTERACTIVE" -eq 0 ]]; then
   echo
   if [[ -n "$GPU_INFO" ]]; then
     echo "Detected GPU: $GPU_INFO"
@@ -267,8 +330,30 @@ if [[ "$NONINTERACTIVE" -eq 0 ]]; then
   if [[ -z "$WEBHOOK" && "$RECONFIGURE" -eq 1 ]]; then
     WEBHOOK="$(ask 'Webhook HTTPS URL (optional, empty to skip)' '')"
   fi
-else
+elif [[ "$USE_PRESET" -eq 0 ]]; then
   BACKEND="${BACKEND:-auto}"
+fi
+
+if [[ "$BACKEND" == "ask" ]]; then
+  if [[ -n "$GPU_INFO" && "$NONINTERACTIVE" -eq 0 ]]; then
+    echo
+    echo "Detected GPU: $GPU_INFO"
+    echo "Choose mining backend:"
+    echo "  1) CPU"
+    echo "  2) GPU ($GPU_BACKEND)"
+    echo "  3) Auto (GPU first, CPU fallback)"
+    choice="$(ask "Select 1/2/3" "1")"
+    case "$choice" in
+      2) BACKEND="$GPU_BACKEND" ;;
+      3) BACKEND="auto" ;;
+      *) BACKEND="cpu" ;;
+    esac
+  elif [[ -n "$GPU_INFO" ]]; then
+    BACKEND="$GPU_BACKEND"
+  else
+    echo "No discrete GPU detected; using CPU backend."
+    BACKEND="cpu"
+  fi
 fi
 
 if [[ -z "$BACKEND" ]]; then
@@ -283,7 +368,7 @@ case "$BACKEND" in
   *) die "Invalid backend: $BACKEND (use cpu, auto, cuda or opencl)" ;;
 esac
 
-if [[ -z "$WORKER" ]]; then
+if [[ -z "$WORKER" || "$WORKER" == "auto" ]]; then
   WORKER="$(hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9' | cut -c1-16)"
   WORKER="${WORKER:-rig1}"
 fi
@@ -292,17 +377,27 @@ WORKER="$(printf '%s' "$WORKER" | tr -cd 'A-Za-z0-9' | cut -c1-16)"
 [[ "$PUZZLE" =~ ^[0-9]+$ ]] || die "Puzzle number must be numeric."
 
 if [[ "$BACKEND" == "cpu" || "$BACKEND" == "auto" ]]; then
-  default_threads="${THREADS:-$(( $(nproc) / 2 ))}"
+  default_threads="$(( $(nproc) / 2 ))"
   (( default_threads < 1 )) && default_threads=1
-  if [[ "$NONINTERACTIVE" -eq 0 && -z "${BTCPUZZLE_THREADS:-}" ]]; then
-    THREADS="$(ask 'CPU threads (0 = all logical CPUs)' "$default_threads")"
-  else
-    THREADS="${THREADS:-$default_threads}"
+  if [[ -z "$THREADS" || "$THREADS" == "auto" ]]; then
+    if [[ "$USE_PRESET" -eq 0 && "$NONINTERACTIVE" -eq 0 && -z "${BTCPUZZLE_THREADS:-}" ]]; then
+      THREADS="$(ask 'CPU threads (0 = all logical CPUs)' "$default_threads")"
+    else
+      THREADS="$default_threads"
+    fi
   fi
 else
-  THREADS="${THREADS:-0}"
+  if [[ -z "$THREADS" || "$THREADS" == "auto" ]]; then
+    THREADS="0"
+  fi
 fi
 [[ "$THREADS" =~ ^[0-9]+$ ]] || die "CPU threads must be numeric."
+
+case "${SAVE_KEY,,}" in
+  true|1|yes) SAVE_KEY="true" ;;
+  false|0|no|"") SAVE_KEY="false" ;;
+  *) die "save_key must be true or false." ;;
+esac
 
 if [[ -n "$TG_TOKEN" && -z "$TG_CHAT" ]]; then
   die "telegram_token is set but telegram_chat_id is empty."
@@ -348,6 +443,9 @@ if [[ -n "$PUBKEY" ]]; then
     || die "public_key is not a valid PEM public key."
   [[ "$PUBKEY" != *"BEGIN PRIVATE KEY"* ]] || die "public_key must not contain a private key."
 fi
+if [[ "$SAVE_KEY" == "true" && -z "$PUBKEY" ]]; then
+  die "save_key=true requires a public_key."
+fi
 
 probe_pool="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 "https://btcpuzzle.info/api/puzzle/${PUZZLE}/speed" 2>/dev/null || true)"
 [[ -n "$probe_pool" ]] || info "WARN: Could not reach btcpuzzle.info API right now; installation will continue."
@@ -367,8 +465,8 @@ chmod 600 "$tmp_conf"
   printf 'telegram_token=%s\n' "$TG_TOKEN"
   printf 'telegram_chat_id=%s\n' "$TG_CHAT"
   printf 'api_share_url=%s\n' "$WEBHOOK"
-  printf 'save_key=false\n'
-  printf 'custom_range=none\n'
+  printf 'save_key=%s\n' "$SAVE_KEY"
+  printf 'custom_range=%s\n' "$CUSTOM_RANGE"
 } > "$tmp_conf"
 chmod 600 "$tmp_conf"
 mv -f -- "$tmp_conf" "$CONF"

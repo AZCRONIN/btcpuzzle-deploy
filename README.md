@@ -18,6 +18,7 @@
 | `btcpuzzle-launcher.sh` | Debian / Ubuntu 一条命令启动器，自动拉取并校验最新版 Linux x64 包 |
 | `btcpuzzle.service.example` | Debian systemd 服务模板（需要手动安装才会注册为服务） |
 | `install-debian.sh` | Debian/Ubuntu 一键安装器：检测 GPU、写配置、拉最新版、注册并启动 systemd 服务 |
+| `deploy-preset.sh` / `preset/pool.preset.conf.gpg` | 零填写部署：提示输入一次预设密码，解密预置配置后自动安装 |
 | `btcpuzzle-bot.py` / `btcpuzzle-bot.service.example` | 只读 Telegram 状态机器人：查询本机算力、在线状态、任务进度与矿池情况 |
 | `keys/user-public.pem` | 随仓库分发的 RSA 公钥，用于加密找到的私钥（不是私钥） |
 
@@ -50,6 +51,42 @@ git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuz
 cd /tmp/btcpuzzle-deploy
 sudo ./install-debian.sh
 ```
+
+### 零填写部署（加密预设）
+
+如果不想在每台机器手动填矿工令牌和 Telegram 配置，可以使用仓库里的加密预设 `preset/pool.preset.conf.gpg`。它是用 GPG AES-256 对称加密的预置配置，包含：
+
+- 矿工令牌 `user_token`
+- Telegram Bot Token 和 `chat_id`（客户端通知自动启用）
+- RSA 公钥（找到的私钥先加密再通知）
+- `target_puzzle=71`、`backend=ask`、`worker_name=auto`、`cpu_threads=auto`
+
+已安装 git 的目标 Debian 一条命令：
+
+```bash
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/deploy-preset.sh
+```
+
+如果目标机还没装 git：
+
+```bash
+sudo apt-get update -qq && sudo apt-get install -y -qq git && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/deploy-preset.sh
+```
+
+运行后会提示输入一次 `Preset passphrase`（不回显），然后自动完成安装，不再询问令牌或通知配置：
+
+- 没有真实 GPU：直接使用 CPU，默认使用一半逻辑线程；
+- 检测到真实 GPU：按照预设的 `backend=ask` 询问选择 CPU / GPU / Auto；
+- `worker_name=auto`：自动使用本机主机名（只保留字母数字，最多 16 位）；
+- 只有中心节点（8.22）需要加 `--with-bot`，其他 worker 节点不加：
+
+```bash
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/deploy-preset.sh --with-bot
+```
+
+预设密码不保存在仓库中，请保存在密码管理器里；`deploy-preset.sh` 解密后只在 root-only 临时目录短暂生成明文配置，安装完成即删除。如果需要在自动化脚本里免交互，可通过环境变量 `BTCPUZZLE_PRESET_PASSPHRASE` 传入（不建议写进 shell 历史）。
+
+安全说明：加密预设里包含可用的矿工令牌和 Bot Token，公开的只是密文；请使用强密码并妥善保管。任意一台安装过的机器被完全控制都可能泄露这些共享令牌；如发生泄露，请重置令牌并用新密码重新加密预设。
 
 安装器会自动：
 

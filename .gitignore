@@ -1,5 +1,8 @@
 # Local configuration and secrets
 pool.conf
+preset/*.conf
+*.preset.conf
+*preset-passphrase*
 *.pending
 *.pem
 !keys/user-public.pem

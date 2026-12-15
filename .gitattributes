@@ -3,3 +3,4 @@
 *.py text eol=lf
 *.example text eol=lf
 *.pem text eol=lf
+*.gpg binary
