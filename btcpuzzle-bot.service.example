@@ -1,0 +1,19 @@
+[Unit]
+Description=btcpuzzle Telegram status bot
+After=network-online.target btcpuzzle.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+Environment=BTCPUZZLE_HOME=/opt/btcpuzzle-data
+Environment=BTCPUZZLE_SERVICE=btcpuzzle.service
+# Optional: comma-separated worker names for multi-node online checks
+# Environment=BTCPUZZLE_BOT_WORKERS=wubantu22,rig2,win1
+ExecStart=/usr/bin/python3 /opt/btcpuzzle-launcher/btcpuzzle-bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

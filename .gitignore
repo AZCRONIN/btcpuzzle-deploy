@@ -1,0 +1,27 @@
+# Local configuration and secrets
+pool.conf
+*.pending
+*.pem
+!keys/user-public.pem
+private.pem
+public.pem
+bot.offset
+bot-workers.txt
+
+# Runtime state and logs
+logs/
+ranges/
+kangaroo/
+versions/
+cache/
+proxychains.conf
+WINNER_*.txt
+*.log
+__pycache__/
+*.pyc
+
+# Windows / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

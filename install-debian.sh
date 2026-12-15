@@ -1,0 +1,449 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+INSTALL_DIR="/opt/btcpuzzle-launcher"
+DATA_DIR="/opt/btcpuzzle-data"
+BOT_SCRIPT="btcpuzzle-bot.py"
+WITH_BOT=0
+RECONFIGURE=0
+NONINTERACTIVE=0
+DETECT_ONLY=0
+ORIG_ARGS=("$@")
+
+usage() {
+  cat <<'EOF'
+Usage: sudo ./install-debian.sh [options]
+
+One-click Debian/Ubuntu installer for btcpuzzle v2:
+  - detects GPU adapters and asks whether to use CPU or GPU (interactive mode)
+  - writes /opt/btcpuzzle-data/pool.conf with mode 600
+  - downloads and verifies the latest official Linux x64 release
+  - installs and enables /etc/systemd/system/btcpuzzle.service
+
+Options:
+  --with-bot       Also install/enable btcpuzzle-bot.service (Telegram status bot).
+                   Run the bot on only ONE machine for a given Bot Token.
+  --reconfigure    Ask for settings again instead of reusing existing pool.conf values.
+  --non-interactive  Do not prompt; read values from environment variables.
+  --detect-only    Only print detected CPU/GPU and exit.
+  -h, --help       Show this help.
+
+Environment variables for non-interactive mode:
+  BTCPUZZLE_USER_TOKEN       128-character miner token (required on fresh install)
+  BTCPUZZLE_WORKER_NAME      Worker name (default: sanitized hostname)
+  BTCPUZZLE_PUZZLE           Puzzle number (default: 71)
+  BTCPUZZLE_BACKEND          cpu, auto, cuda or opencl (default: detected)
+  BTCPUZZLE_THREADS          CPU threads, 0 = all (default: half of nproc)
+  BTCPUZZLE_TELEGRAM_TOKEN   Telegram bot token (optional)
+  BTCPUZZLE_TELEGRAM_CHAT_ID Telegram chat id (required if bot token is set)
+  BTCPUZZLE_API_SHARE_URL    HTTPS webhook URL (optional)
+  BTCPUZZLE_PUBLIC_KEY_FILE  RSA public key PEM file (default: keys/user-public.pem)
+  BTCPUZZLE_PROXY            Optional proxy for client + updater (installs proxychains4)
+EOF
+}
+
+die() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+info() {
+  printf '%s\n' "$*" >&2
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --with-bot) WITH_BOT=1; shift ;;
+    --reconfigure) RECONFIGURE=1; shift ;;
+    --non-interactive) NONINTERACTIVE=1; shift ;;
+    --detect-only) DETECT_ONLY=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown option: $1" ;;
+  esac
+done
+
+if [[ "$EUID" -ne 0 ]]; then
+  if command -v sudo >/dev/null 2>&1; then
+    exec sudo -E bash "$0" "${ORIG_ARGS[@]}"
+  fi
+  die "Run this installer as root (sudo)."
+fi
+
+detect_gpu() {
+  GPU_INFO=""
+  GPU_BACKEND=""
+  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    local names
+    names="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | paste -sd ';' - | sed 's/;/; /g')"
+    GPU_INFO="NVIDIA (CUDA): ${names:-NVIDIA GPU}"
+    GPU_BACKEND="cuda"
+  fi
+  if command -v lspci >/dev/null 2>&1; then
+    local nvidia_pci others
+    nvidia_pci="$(lspci -nn 2>/dev/null \
+      | grep -Ei 'VGA compatible controller|3D controller|Display controller' \
+      | grep -Ei '\[10de:' \
+      | sed 's/^[^:]*: //' | paste -sd ';' - || true)"
+    if [[ -z "$GPU_BACKEND" && -n "$nvidia_pci" ]]; then
+      GPU_INFO="NVIDIA (OpenCL): $nvidia_pci"
+      GPU_BACKEND="opencl"
+    fi
+    others="$(lspci -nn 2>/dev/null \
+      | grep -Ei 'VGA compatible controller|3D controller|Display controller' \
+      | grep -Ei '\[(1002|8086):' \
+      | sed 's/^[^:]*: //' | paste -sd ';' - || true)"
+    if [[ -n "$others" ]]; then
+      GPU_INFO="${GPU_INFO:+$GPU_INFO; }OpenCL GPU: $others"
+      GPU_BACKEND="${GPU_BACKEND:-opencl}"
+    fi
+  fi
+  if [[ -z "$GPU_INFO" && -d /dev/dri ]]; then
+    local count
+    count="$(find /dev/dri -maxdepth 1 -name 'renderD*' 2>/dev/null | wc -l)"
+    if (( count > 0 )); then
+      GPU_INFO="DRM render node detected (OpenCL)"
+      GPU_BACKEND="opencl"
+    fi
+  fi
+}
+
+detect_gpu
+if [[ "$DETECT_ONLY" -eq 1 ]]; then
+  echo "CPUs: $(nproc)"
+  if [[ -n "$GPU_INFO" ]]; then
+    echo "GPU detected: $GPU_INFO"
+    echo "Suggested GPU backend: $GPU_BACKEND"
+  else
+    echo "GPU detected: none (or only virtual display adapter)"
+    echo "Suggested backend: cpu"
+  fi
+  exit 0
+fi
+
+if [[ "$NONINTERACTIVE" -eq 0 && ! -t 0 ]]; then
+  NONINTERACTIVE=1
+fi
+
+missing=()
+for cmd in curl tar sha256sum awk grep sed find; do
+  command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+done
+if [[ ${#missing[@]} -gt 0 ]]; then
+  info "Installing base dependencies..."
+  apt-get update -y >/dev/null
+  apt-get install -y ca-certificates curl tar coreutils >/dev/null
+fi
+
+if [[ -n "${BTCPUZZLE_PROXY:-}" ]] && ! command -v proxychains4 >/dev/null 2>&1; then
+  info "Installing proxychains4 for BTCPUZZLE_PROXY..."
+  apt-get update -y >/dev/null
+  apt-get install -y proxychains4 >/dev/null
+fi
+
+if [[ "$WITH_BOT" -eq 1 ]] && ! command -v python3 >/dev/null 2>&1; then
+  info "Installing python3 for the status bot..."
+  apt-get update -y >/dev/null
+  apt-get install -y python3 >/dev/null
+fi
+
+mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+chmod 700 "$DATA_DIR"
+install -m 755 "$REPO_DIR/btcpuzzle-launcher.sh" "$INSTALL_DIR/btcpuzzle-launcher.sh"
+install -m 644 "$REPO_DIR/README.md" "$INSTALL_DIR/README.md"
+install -m 644 "$REPO_DIR/pool.conf.example" "$INSTALL_DIR/pool.conf.example"
+install -m 644 "$REPO_DIR/btcpuzzle.service.example" "$INSTALL_DIR/btcpuzzle.service.example"
+install -m 644 "$REPO_DIR/btcpuzzle-bot.service.example" "$INSTALL_DIR/btcpuzzle-bot.service.example"
+install -m 755 "$REPO_DIR/btcpuzzle-bot.py" "$INSTALL_DIR/btcpuzzle-bot.py"
+
+conf_value() {
+  local file="$1" key="$2" line
+  [[ -f "$file" ]] || return 0
+  line="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" -- "$file" | tail -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  printf '%s' "${line#*=}" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'
+}
+
+CONF="$DATA_DIR/pool.conf"
+EXISTING_TOKEN=""
+EXISTING_WORKER=""
+EXISTING_PUZZLE=""
+EXISTING_BACKEND=""
+EXISTING_THREADS=""
+EXISTING_TG_TOKEN=""
+EXISTING_TG_CHAT=""
+EXISTING_WEBHOOK=""
+EXISTING_PUBKEY=""
+
+if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
+  EXISTING_TOKEN="$(conf_value "$CONF" user_token)"
+  EXISTING_WORKER="$(conf_value "$CONF" worker_name)"
+  EXISTING_PUZZLE="$(conf_value "$CONF" target_puzzle)"
+  EXISTING_BACKEND="$(conf_value "$CONF" backend)"
+  EXISTING_THREADS="$(conf_value "$CONF" cpu_threads)"
+  EXISTING_TG_TOKEN="$(conf_value "$CONF" telegram_token)"
+  EXISTING_TG_CHAT="$(conf_value "$CONF" telegram_chat_id)"
+  EXISTING_WEBHOOK="$(conf_value "$CONF" api_share_url)"
+  EXISTING_PUBKEY="$(conf_value "$CONF" public_key)"
+fi
+
+ask() {
+  local prompt="$1" default="${2:-}" answer=""
+  if [[ -n "$default" ]]; then
+    read -rp "$prompt [$default]: " answer
+    printf '%s' "${answer:-$default}"
+  else
+    read -rp "$prompt: " answer
+    printf '%s' "$answer"
+  fi
+}
+
+ask_secret() {
+  local prompt="$1" default_set="${2:-0}" answer=""
+  if [[ "$default_set" -eq 1 ]]; then
+    read -rsp "$prompt [press Enter to keep existing]: " answer
+    echo >&2
+    if [[ -n "$answer" ]]; then
+      printf '%s' "$answer"
+    fi
+  else
+    read -rsp "$prompt: " answer
+    echo >&2
+    printf '%s' "$answer"
+  fi
+}
+
+TOKEN="${BTCPUZZLE_USER_TOKEN:-$EXISTING_TOKEN}"
+WORKER="${BTCPUZZLE_WORKER_NAME:-$EXISTING_WORKER}"
+PUZZLE="${BTCPUZZLE_PUZZLE:-${EXISTING_PUZZLE:-71}}"
+BACKEND="${BTCPUZZLE_BACKEND:-$EXISTING_BACKEND}"
+THREADS="${BTCPUZZLE_THREADS:-$EXISTING_THREADS}"
+TG_TOKEN="${BTCPUZZLE_TELEGRAM_TOKEN:-$EXISTING_TG_TOKEN}"
+TG_CHAT="${BTCPUZZLE_TELEGRAM_CHAT_ID:-$EXISTING_TG_CHAT}"
+WEBHOOK="${BTCPUZZLE_API_SHARE_URL:-$EXISTING_WEBHOOK}"
+PUBKEY="${EXISTING_PUBKEY:-}"
+
+if [[ "$NONINTERACTIVE" -eq 0 ]]; then
+  echo
+  if [[ -n "$GPU_INFO" ]]; then
+    echo "Detected GPU: $GPU_INFO"
+    if [[ -z "$BACKEND" || "$RECONFIGURE" -eq 1 ]]; then
+      echo "Choose mining backend:"
+      echo "  1) CPU"
+      echo "  2) GPU ($GPU_BACKEND)"
+      echo "  3) Auto (GPU first, CPU fallback)"
+      choice="$(ask "Select 1/2/3" "1")"
+      case "$choice" in
+        2) BACKEND="$GPU_BACKEND" ;;
+        3) BACKEND="auto" ;;
+        *) BACKEND="cpu" ;;
+      esac
+    fi
+  else
+    echo "No discrete GPU detected; using CPU backend."
+    BACKEND="${BACKEND:-cpu}"
+  fi
+
+  if [[ -z "$TOKEN" || "$RECONFIGURE" -eq 1 ]]; then
+    TOKEN="$(ask_secret 'Miner token (hidden)' 0)"
+  else
+    info "Using existing user_token from $CONF."
+  fi
+  [[ -n "$TOKEN" && "$TOKEN" != *"YOUR_MINER_TOKEN"* ]] || die "A valid miner token is required."
+
+  if [[ -z "$WORKER" || "$RECONFIGURE" -eq 1 ]]; then
+    default_worker="$(hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9' | cut -c1-16)"
+    WORKER="$(ask 'Worker name (1-16 letters/digits)' "${default_worker:-rig1}")"
+  fi
+  PUZZLE="$(ask 'Puzzle number' "${PUZZLE:-71}")"
+
+  if [[ -z "$TG_TOKEN" || "$RECONFIGURE" -eq 1 ]]; then
+    TG_TOKEN="$(ask_secret 'Telegram bot token (hidden, empty to skip)' 0)"
+  fi
+  if [[ -n "$TG_TOKEN" && ( -z "$TG_CHAT" || "$RECONFIGURE" -eq 1 ) ]]; then
+    TG_CHAT="$(ask 'Telegram chat_id' "${TG_CHAT:-}")"
+  fi
+
+  if [[ -z "$WEBHOOK" && "$RECONFIGURE" -eq 1 ]]; then
+    WEBHOOK="$(ask 'Webhook HTTPS URL (optional, empty to skip)' '')"
+  fi
+else
+  BACKEND="${BACKEND:-auto}"
+fi
+
+if [[ -z "$BACKEND" ]]; then
+  BACKEND="cpu"
+fi
+if [[ "$BACKEND" == "gpu" ]]; then
+  [[ -n "$GPU_BACKEND" ]] || die "No GPU backend detected for BTCPUZZLE_BACKEND=gpu."
+  BACKEND="$GPU_BACKEND"
+fi
+case "$BACKEND" in
+  cpu|auto|cuda|opencl) ;;
+  *) die "Invalid backend: $BACKEND (use cpu, auto, cuda or opencl)" ;;
+esac
+
+if [[ -z "$WORKER" ]]; then
+  WORKER="$(hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9' | cut -c1-16)"
+  WORKER="${WORKER:-rig1}"
+fi
+WORKER="$(printf '%s' "$WORKER" | tr -cd 'A-Za-z0-9' | cut -c1-16)"
+[[ -n "$WORKER" ]] || die "Worker name is empty after removing invalid characters."
+[[ "$PUZZLE" =~ ^[0-9]+$ ]] || die "Puzzle number must be numeric."
+
+if [[ "$BACKEND" == "cpu" || "$BACKEND" == "auto" ]]; then
+  default_threads="${THREADS:-$(( $(nproc) / 2 ))}"
+  (( default_threads < 1 )) && default_threads=1
+  if [[ "$NONINTERACTIVE" -eq 0 && -z "${BTCPUZZLE_THREADS:-}" ]]; then
+    THREADS="$(ask 'CPU threads (0 = all logical CPUs)' "$default_threads")"
+  else
+    THREADS="${THREADS:-$default_threads}"
+  fi
+else
+  THREADS="${THREADS:-0}"
+fi
+[[ "$THREADS" =~ ^[0-9]+$ ]] || die "CPU threads must be numeric."
+
+if [[ -n "$TG_TOKEN" && -z "$TG_CHAT" ]]; then
+  die "telegram_token is set but telegram_chat_id is empty."
+fi
+if [[ -z "$TG_TOKEN" && -n "$TG_CHAT" ]]; then
+  die "telegram_chat_id is set but telegram_token is empty."
+fi
+if [[ -n "$WEBHOOK" && "$WEBHOOK" != https://* && "$WEBHOOK" != http://localhost* && "$WEBHOOK" != http://127.0.0.1* ]]; then
+  die "api_share_url must start with https:// (http:// only for localhost)."
+fi
+
+if [[ -n "${BTCPUZZLE_PUBLIC_KEY_FILE:-}" ]]; then
+  pubkey_file="$BTCPUZZLE_PUBLIC_KEY_FILE"
+  if [[ -z "$pubkey_file" ]]; then
+    PUBKEY=""
+  elif [[ -f "$pubkey_file" ]]; then
+    if grep -q 'BEGIN PRIVATE KEY' "$pubkey_file" 2>/dev/null; then
+      die "Refusing to use a private key file as public_key: $pubkey_file"
+    fi
+    if grep -q 'BEGIN PUBLIC KEY' "$pubkey_file" 2>/dev/null; then
+      PUBKEY="$(tr -d '\r' < "$pubkey_file" | sed '/^[[:space:]]*$/d' | paste -sd '|' -)"
+    else
+      PUBKEY="$(tr -d '\r\n' < "$pubkey_file")"
+    fi
+  else
+    die "BTCPUZZLE_PUBLIC_KEY_FILE not found: $pubkey_file"
+  fi
+elif [[ -z "$PUBKEY" ]]; then
+  pubkey_file="$REPO_DIR/keys/user-public.pem"
+  if [[ -n "$pubkey_file" && -f "$pubkey_file" ]]; then
+    if grep -q 'BEGIN PRIVATE KEY' "$pubkey_file" 2>/dev/null; then
+      die "Refusing to use a private key file as public_key: $pubkey_file"
+    fi
+    if grep -q 'BEGIN PUBLIC KEY' "$pubkey_file" 2>/dev/null; then
+      PUBKEY="$(tr -d '\r' < "$pubkey_file" | sed '/^[[:space:]]*$/d' | paste -sd '|' -)"
+    else
+      PUBKEY="$(tr -d '\r\n' < "$pubkey_file")"
+    fi
+  fi
+fi
+if [[ -n "$PUBKEY" ]]; then
+  [[ "$PUBKEY" == *"BEGIN PUBLIC KEY"* && "$PUBKEY" == *"END PUBLIC KEY"* ]] \
+    || die "public_key is not a valid PEM public key."
+  [[ "$PUBKEY" != *"BEGIN PRIVATE KEY"* ]] || die "public_key must not contain a private key."
+fi
+
+probe_pool="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 "https://btcpuzzle.info/api/puzzle/${PUZZLE}/speed" 2>/dev/null || true)"
+[[ -n "$probe_pool" ]] || info "WARN: Could not reach btcpuzzle.info API right now; installation will continue."
+
+tmp_conf="$(mktemp "$DATA_DIR/.pool.conf.XXXXXX")"
+trap 'rm -f -- "$tmp_conf"' EXIT
+chmod 600 "$tmp_conf"
+{
+  printf 'user_token=%s\n' "$TOKEN"
+  printf 'worker_name=%s\n' "$WORKER"
+  printf 'target_puzzle=%s\n' "$PUZZLE"
+  printf 'devices=all\n'
+  printf 'backend=%s\n' "$BACKEND"
+  printf 'gpu_mode=separate\n'
+  printf 'cpu_threads=%s\n' "$THREADS"
+  printf 'public_key=%s\n' "$PUBKEY"
+  printf 'telegram_token=%s\n' "$TG_TOKEN"
+  printf 'telegram_chat_id=%s\n' "$TG_CHAT"
+  printf 'api_share_url=%s\n' "$WEBHOOK"
+  printf 'save_key=false\n'
+  printf 'custom_range=none\n'
+} > "$tmp_conf"
+chmod 600 "$tmp_conf"
+mv -f -- "$tmp_conf" "$CONF"
+trap - EXIT
+
+info "Configuration written to $CONF (mode 600)."
+BTCPUZZLE_HOME="$DATA_DIR" "$INSTALL_DIR/btcpuzzle-launcher.sh" --update-only
+
+service_file="/etc/systemd/system/btcpuzzle.service"
+{
+  printf '[Unit]\n'
+  printf 'Description=btcpuzzle.info pool client\n'
+  printf 'After=network-online.target\n'
+  printf 'Wants=network-online.target\n\n'
+  printf '[Service]\n'
+  printf 'Type=simple\n'
+  printf 'User=root\n'
+  printf 'UMask=0077\n'
+  printf 'Environment=BTCPUZZLE_HOME=%s\n' "$DATA_DIR"
+  if [[ -n "${BTCPUZZLE_PROXY:-}" ]]; then
+    [[ "${BTCPUZZLE_PROXY}" != *$'\n'* && "${BTCPUZZLE_PROXY}" != *'"'* ]] \
+      || die "BTCPUZZLE_PROXY contains unsupported characters for systemd Environment."
+    printf 'Environment="BTCPUZZLE_PROXY=%s"\n' "$BTCPUZZLE_PROXY"
+  fi
+  printf 'ExecStart=/bin/bash %s/btcpuzzle-launcher.sh --plain\n' "$INSTALL_DIR"
+  printf 'Restart=always\n'
+  printf 'RestartSec=15\n\n'
+  printf '[Install]\n'
+  printf 'WantedBy=multi-user.target\n'
+} > "$service_file"
+chmod 644 "$service_file"
+
+systemctl daemon-reload
+systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
+systemctl restart btcpuzzle.service
+
+if [[ "$WITH_BOT" -eq 1 ]]; then
+  bot_file="/etc/systemd/system/btcpuzzle-bot.service"
+  {
+    printf '[Unit]\n'
+    printf 'Description=btcpuzzle Telegram status bot\n'
+    printf 'After=network-online.target btcpuzzle.service\n'
+    printf 'Wants=network-online.target\n\n'
+    printf '[Service]\n'
+    printf 'Type=simple\n'
+    printf 'User=root\n'
+    printf 'UMask=0077\n'
+    printf 'Environment=BTCPUZZLE_HOME=%s\n' "$DATA_DIR"
+    printf 'Environment=BTCPUZZLE_SERVICE=btcpuzzle.service\n'
+    if [[ -n "${BTCPUZZLE_BOT_WORKERS:-}" ]]; then
+      printf 'Environment=BTCPUZZLE_BOT_WORKERS=%s\n' "$BTCPUZZLE_BOT_WORKERS"
+    fi
+    printf 'ExecStart=/usr/bin/python3 %s/%s\n' "$INSTALL_DIR" "$BOT_SCRIPT"
+    printf 'Restart=always\n'
+    printf 'RestartSec=10\n\n'
+    printf '[Install]\n'
+    printf 'WantedBy=multi-user.target\n'
+  } > "$bot_file"
+  chmod 644 "$bot_file"
+  systemctl daemon-reload
+  systemctl enable btcpuzzle-bot.service >/dev/null 2>&1 || true
+  systemctl restart btcpuzzle-bot.service
+fi
+
+sleep 6
+info ""
+info "Installation complete."
+systemctl --no-pager --full status btcpuzzle.service | sed -n '1,18p' || true
+info ""
+info "Recent client log:"
+journalctl -u btcpuzzle.service -n 16 --no-pager -o cat | tail -12 || true
+if [[ "$WITH_BOT" -eq 1 ]]; then
+  info ""
+  info "Status bot: $(systemctl is-active btcpuzzle-bot.service) ($(systemctl is-enabled btcpuzzle-bot.service))"
+fi
+info ""
+info "Backend=$BACKEND, CPU threads=$THREADS, worker=$WORKER, puzzle=$PUZZLE"
+info "View logs: journalctl -u btcpuzzle.service -f"

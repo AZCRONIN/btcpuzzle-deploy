@@ -1,0 +1,18 @@
+[Unit]
+Description=btcpuzzle.info pool client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+Environment=BTCPUZZLE_HOME=/opt/btcpuzzle-data
+# Optional: route through a local SOCKS5/HTTP proxy (requires apt install proxychains4)
+# Environment=BTCPUZZLE_PROXY=socks5h://127.0.0.1:1080
+ExecStart=/bin/bash /opt/btcpuzzle-launcher/btcpuzzle-launcher.sh --plain
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

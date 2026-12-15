@@ -1,0 +1,45 @@
+# btcpuzzle.info client v2 configuration
+# Copy this file to pool.conf and fill in your own values.
+# Keep pool.conf private: it contains your miner token and notification secrets.
+
+# Required: miner token from btcpuzzle.info account settings / dashboard
+user_token=YOUR_MINER_TOKEN
+
+# Worker name: 1-16 letters or digits (empty = random)
+worker_name=rig1
+
+# Puzzle number: 71 is Puzzle 71; 38 is the test pool
+target_puzzle=71
+
+# Devices: "all" or numbers from `btcpuzzle devices`
+devices=all
+
+# Backend: auto, opencl, cuda or cpu
+backend=cpu
+
+# With several devices: separate = each device is its own worker; shared = one range together
+gpu_mode=separate
+
+# CPU threads for the CPU backend (0 = all logical CPUs)
+cpu_threads=0
+
+# Optional untrusted-computer mode: RSA public key on one line, line breaks replaced with | or @
+# Generate with:
+#   openssl genrsa -out private.pem 4096
+#   openssl rsa -in private.pem -pubout -out public.pem
+# Keep private.pem safe. With public_key set, found keys are RSA-encrypted before display/save/send.
+public_key=
+
+# Optional Telegram notifications: set BOTH to enable
+telegram_token=
+telegram_chat_id=
+
+# Optional webhook notifications: HTTPS URL, empty = off.
+# The client sends an empty POST with data in headers and expects the reply true or 1.
+api_share_url=
+
+# Optional: store the RSA-encrypted key on your btcpuzzle.info account (requires public_key)
+save_key=false
+
+# Optional range filter: none, a hex prefix such as 2D, or start:end
+custom_range=none
