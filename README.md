@@ -333,6 +333,14 @@ Environment=BTCPUZZLE_BOT_WORKERS=wubantu22,rig2,win1
 
 目前机器人能显示**本机精确算力**以及**所有配置 worker 的矿池在线状态**；矿池公开 API 不提供每个远端 worker 的独立实时速度。如果以后需要每台机器的精确算力，可以再加轻量级状态上报或 SSH 采集。
 
+网络提示：如果部署机器对 `api.telegram.org` 的 DNS 被污染（例如解析到 `31.13.91.33` 或出现 `SSL: UNEXPECTED_EOF_WHILE_READING`），可在 `/etc/hosts` 增加：
+
+```text
+149.154.167.220 api.telegram.org
+```
+
+8.22 曾遇到该问题，加入此映射后本人客户端通知和状态机器人都恢复正常。若所在网络无法直连 Telegram，则需要配合代理/TUN 使用。
+
 ## 自动更新行为说明
 
 - 默认每次启动都通过 GitHub `releases/latest` 查询最新正式版。

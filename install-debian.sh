@@ -447,3 +447,17 @@ fi
 info ""
 info "Backend=$BACKEND, CPU threads=$THREADS, worker=$WORKER, puzzle=$PUZZLE"
 info "View logs: journalctl -u btcpuzzle.service -f"
+
+if [[ -n "$TG_TOKEN" ]]; then
+  if ! curl -fsS --max-time 10 https://api.telegram.org/ >/dev/null 2>&1; then
+    if curl -fsS --max-time 10 --resolve api.telegram.org:443:149.154.167.220 https://api.telegram.org/ >/dev/null 2>&1; then
+      info ""
+      info "WARN: api.telegram.org is not reachable via current DNS."
+      info "This network may have DNS pollution. If so, add this line to /etc/hosts:"
+      info "  149.154.167.220 api.telegram.org"
+    else
+      info ""
+      info "WARN: api.telegram.org is not reachable. Telegram notifications need direct access or a proxy/TUN."
+    fi
+  fi
+fi
