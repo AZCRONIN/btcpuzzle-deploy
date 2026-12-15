@@ -1,9 +1,9 @@
-# btcpuzzle 双平台一键启动器
+# btcpuzzle Debian/Ubuntu 一键部署工具
 
-这套脚本用于 Debian/Linux 和 Windows 10/11，目标是把下面这件事变成一条命令或一次双击：
+这套脚本用于 Debian / Ubuntu Linux（Windows 支持已移除），目标是把下面这件事变成一条命令：
 
 1. 查询 `ilkerccom/btcpuzzle-v2` 的最新正式版；
-2. 按平台下载官方压缩包；
+2. 下载官方 Linux x64 压缩包；
 3. 校验 SHA-256（系统装了 `minisign` 时再校验官方签名）；
 4. 解压到按版本隔离的目录，复用上一次下载；
 5. 用固定的 `pool.conf` 启动客户端，令牌、CPU 线程、Telegram / Webhook 通知都从这份配置读取。
@@ -16,23 +16,38 @@
 |---|---|
 | `pool.conf.example` | 官方 v2 配置模板，包含令牌、CPU、Telegram、Webhook、RSA 加密等字段 |
 | `btcpuzzle-launcher.sh` | Debian / Ubuntu 一条命令启动器，自动拉取并校验最新版 Linux x64 包 |
-| `btcpuzzle-launcher.ps1` | Windows PowerShell 启动器，兼容 Windows PowerShell 5.1 和 PowerShell 7 |
-| `btcpuzzle.cmd` | Windows 双击入口，出错时会暂停显示错误 |
 | `btcpuzzle.service.example` | Debian systemd 服务模板（需要手动安装才会注册为服务） |
 | `install-debian.sh` | Debian/Ubuntu 一键安装器：检测 GPU、写配置、拉最新版、注册并启动 systemd 服务 |
-| `install-windows.ps1` / `install-windows.cmd` | Windows 一键安装器：检测 GPU、询问 CPU/GPU、写配置、创建登录自启 |
 | `btcpuzzle-bot.py` / `btcpuzzle-bot.service.example` | 只读 Telegram 状态机器人：查询本机算力、在线状态、任务进度与矿池情况 |
 | `keys/user-public.pem` | 随仓库分发的 RSA 公钥，用于加密找到的私钥（不是私钥） |
 
 ## 私人 Git 仓库与一键部署
 
-本目录可以直接作为私人 Git 仓库的内容。`.gitignore` 已排除 `pool.conf`、`*.pending`、`private.pem`、日志、进度和 winner 文件，避免把令牌或私钥提交进去。
+本目录已推送到 GitHub 私有仓库：
 
-把仓库推送到 GitHub Private、Gitea 或其他私人 Git 后，其他 Debian 机器只需要：
+```text
+https://github.com/AZCRONIN/btcpuzzle-deploy
+```
+
+仓库是 Private，`.gitignore` 已排除 `pool.conf`、`*.pending`、`private.pem`、日志、进度和 winner 文件，不会把令牌或私钥提交进去。
+
+目标 Debian 机器需要先有该私有仓库的只读访问权限（例如给仓库添加该机器的 SSH Deploy Key，或用有 `Contents: Read` 权限的 fine-grained PAT / `gh auth login`）。配置好访问权限后，一条命令即可克隆并安装：
 
 ```bash
-git clone <你的私人仓库地址> btcpuzzle
-cd btcpuzzle
+git clone https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
+```
+
+如果目标机使用 GitHub SSH：
+
+```bash
+git clone git@github.com:AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
+```
+
+也可以分步执行：
+
+```bash
+git clone https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy
+cd /tmp/btcpuzzle-deploy
 sudo ./install-debian.sh
 ```
 
@@ -57,14 +72,6 @@ sudo ./install-debian.sh --with-bot
 ./install-debian.sh --detect-only
 ```
 
-Windows 上克隆仓库后，双击 `install-windows.cmd` 或运行：
-
-```powershell
-.\install-windows.ps1
-```
-
-Windows 安装器同样会检测真实 GPU 并询问 CPU/GPU，写入 `%LOCALAPPDATA%\btcpuzzle\pool.conf`，复制启动器，拉取校验最新版，在“启动”文件夹创建自启快捷方式并启动客户端。加 `-NoStart` 可只安装不立即启动；加 `-InstallScheduledTask` 会尝试创建登录时运行的计划任务（后台隐藏窗口）。
-
 无交互批量部署可以设置环境变量，例如：
 
 ```bash
@@ -83,8 +90,7 @@ sudo BTCPUZZLE_USER_TOKEN='...' \
 
 配置、进度和 winner 文件都不放在版本目录里，所以升级不会丢：
 
-- Debian 默认数据目录：`~/.local/share/btcpuzzle`
-- Windows 默认数据目录：`%LOCALAPPDATA%\btcpuzzle`
+- Debian 默认数据目录：`~/.local/share/btcpuzzle`（`install-debian.sh` 使用 `/opt/btcpuzzle-data`）
 - 配置文件：数据目录下的 `pool.conf`
 - 版本目录：`versions/v2.x.x/`
 - 下载缓存：`cache/v2.x.x/`
@@ -214,52 +220,6 @@ systemctl disable --now btcpuzzle.service
 
 因为每次启动都会调用启动器，所以服务启动或重启时会自动检查最新版。服务已经在运行时不会热替换二进制；想定期换到新版，可以在低峰时段让 systemd 重启该服务，启动器会校验并切换到最新版，进度会从上次保存处续跑。
 
-## Windows 用法
-
-把整个 `btcpuzzle-launcher` 文件夹放到例如 `C:\btcpuzzle-launcher`。
-
-首次运行（在文件夹地址栏输入 `cmd` 回车，或直接双击 `btcpuzzle.cmd`）：
-
-```powershell
-cd C:\btcpuzzle-launcher
-.\btcpuzzle-launcher.ps1
-```
-
-第一次会下载校验最新版，并生成 `%LOCALAPPDATA%\btcpuzzle\pool.conf`，然后退出并提示你编辑。打开配置：
-
-```powershell
-notepad "$env:LOCALAPPDATA\btcpuzzle\pool.conf"
-```
-
-填好 `user_token`、CPU 线程和通知渠道后，直接双击 `btcpuzzle.cmd` 即可；也可以在 PowerShell 里运行：
-
-```powershell
-.\btcpuzzle-launcher.ps1
-```
-
-常用参数：
-
-```powershell
-# 只更新和校验，不启动
-.\btcpuzzle-launcher.ps1 -UpdateOnly
-
-# 固定版本
-.\btcpuzzle-launcher.ps1 -Tag v2.0.2 -UpdateOnly
-
-# 用纯文本日志启动
-.\btcpuzzle-launcher.ps1 --plain
-
-# 自定义数据目录
-$env:BTCPUZZLE_HOME = 'D:\btcpuzzle-data'
-.\btcpuzzle-launcher.ps1
-```
-
-如果系统限制直接运行 `.ps1`，双击或运行 `btcpuzzle.cmd` 即可，它会用当前进程的 `-ExecutionPolicy Bypass` 调起 PowerShell，不修改系统策略。
-
-### Windows 可选：登录后自动启动
-
-按 `Win + R`，输入 `shell:startup`，把 `btcpuzzle.cmd` 的快捷方式放进打开的“启动”文件夹。下次登录会自动检查最新版并启动。
-
 ## 通知渠道怎么配
 
 直接在 `pool.conf` 里设置，启动器只负责把配置传给客户端：
@@ -346,9 +306,9 @@ Environment=BTCPUZZLE_BOT_WORKERS=wubantu22,rig2,win1
 - 默认每次启动都通过 GitHub `releases/latest` 查询最新正式版。
 - 已安装最新版时不会重复下载，直接启动本地缓存版本。
 - 查询 GitHub 失败但本地已有上次安装的版本时，会回退使用本地版本。
-- 已经安装过的旧版本会留在 `versions/` 中；需要回退时用 `--tag` / `-Tag` 或环境变量 `BTCPUZZLE_TAG` 固定版本。
-- 目前只支持官方提供的平台包：Linux x64、Windows x64、macOS Apple Silicon。
-- 脚本没有修改系统权限或自动安装系统服务；需要开机自启时按上面的 systemd / 启动文件夹方式配置。
+- 已经安装过的旧版本会留在 `versions/` 中；需要回退时用 `--tag` 或环境变量 `BTCPUZZLE_TAG` 固定版本。
+- 本仓库当前只面向 Debian/Ubuntu Linux x64；`install-debian.sh` 会自动注册并启用 `btcpuzzle.service`。
+- 每次服务启动或重启时都会调用启动器检查最新版；运行中的进程不会热替换二进制。
 
 ## 代理支持说明
 
@@ -380,17 +340,9 @@ Environment=BTCPUZZLE_PROXY=socks5h://127.0.0.1:1080
 
 然后执行 `systemctl daemon-reload && systemctl restart btcpuzzle.service`。启动器会把代理配置写入数据目录中权限为 `600` 的 `proxychains.conf`。
 
-### Windows 代理方式
-
-Windows 官方 exe 同样不识别系统代理或环境变量，推荐：
-
-- 使用 Clash/Mihomo、sing-box、v2rayN 等客户端的 **TUN 模式**，让系统 TCP 流量透明走代理，`btcpuzzle.cmd` 不需要修改；
-- 或使用 Proxifier 这类按进程强制代理的工具，把 `btcpuzzle.exe` 指向你的 SOCKS5/HTTP 代理；
-- 如果必须让单个 exe 自己读取代理环境变量，只能从源码重新编译启用 `ureq` 的 `proxy-from-env` 和 `socks-proxy` 功能，但那是非官方构建，不推荐用于需要官方签名校验的场景。
-
 ## 安全提醒
 
-- `pool.conf` 含有矿工令牌、Telegram bot token 或 webhook 地址，不要提交到 Git、不要发到聊天群。Linux 启动器会尽量把文件权限设为 `600`；Windows 下文件位于当前用户配置目录。
+- `pool.conf` 含有矿工令牌、Telegram bot token 或 webhook 地址，不要提交到 Git、不要发到聊天群。Linux 启动器会尽量把文件权限设为 `600`。
 - 没有配置 `public_key` 时，找到的私钥会以明文写入本地 `WINNER_*.txt`，并可能明文发往你配置的 Telegram/Webhook。只在你信任的渠道上这样用。
 - 本仓库的 `keys/user-public.pem` 只是 RSA **公钥**；对应的 `private.pem` 必须离线保存，绝不要放进仓库或服务器。
 - 官方客户端在 Telegram 请求超时时可能把含 Bot Token 的 URL 写进本地日志，因此 Linux 服务和数据目录都限制为 root 专用（`UMask=0077`、数据目录 `700`）。不要把 `logs/btcpuzzle.log` 发给他人；如果日志可能泄露，请在 `@BotFather` 重置 Bot Token。
