@@ -21,32 +21,32 @@
 | `btcpuzzle-bot.py` / `btcpuzzle-bot.service.example` | 只读 Telegram 状态机器人：查询本机算力、在线状态、任务进度与矿池情况 |
 | `keys/user-public.pem` | 随仓库分发的 RSA 公钥，用于加密找到的私钥（不是私钥） |
 
-## 私人 Git 仓库与一键部署
+## GitHub 公开仓库与一键部署
 
-本目录已推送到 GitHub 私有仓库：
+本目录已推送到 GitHub 公开仓库：
 
 ```text
 https://github.com/AZCRONIN/btcpuzzle-deploy
 ```
 
-仓库是 Private，`.gitignore` 已排除 `pool.conf`、`*.pending`、`private.pem`、日志、进度和 winner 文件，不会把令牌或私钥提交进去。
+仓库只包含部署脚本、systemd 模板、Telegram 状态机器人和 RSA **公钥**；不包含矿工令牌、Telegram Bot Token、`chat_id`、`pool.conf`、`private.pem`、日志或 winner 文件。`.gitignore` 已排除这些本地敏感文件，安装时令牌只写到目标机的 `/opt/btcpuzzle-data/pool.conf`（权限 `600`）。
 
-目标 Debian 机器需要先有该私有仓库的只读访问权限（例如给仓库添加该机器的 SSH Deploy Key，或用有 `Contents: Read` 权限的 fine-grained PAT / `gh auth login`）。配置好访问权限后，一条命令即可克隆并安装：
+任何 Debian/Ubuntu 目标机不需要 GitHub 账号、SSH key 或 PAT，一条命令即可克隆并安装（同时确保已安装 git）：
 
 ```bash
-git clone https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
+sudo apt-get update -qq && sudo apt-get install -y -qq git && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
 ```
 
-如果目标机使用 GitHub SSH：
+如果目标机已经安装 git，只需：
 
 ```bash
-git clone git@github.com:AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && sudo /tmp/btcpuzzle-deploy/install-debian.sh
 ```
 
 也可以分步执行：
 
 ```bash
-git clone https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy
+git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy
 cd /tmp/btcpuzzle-deploy
 sudo ./install-debian.sh
 ```
