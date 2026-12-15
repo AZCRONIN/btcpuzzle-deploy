@@ -75,7 +75,7 @@ sudo apt-get update -qq && sudo apt-get install -y -qq git && git clone --depth 
 
 运行后会提示输入一次 `Preset passphrase`（不回显），然后自动完成安装，不再询问令牌或通知配置：
 
-- 没有真实 GPU：直接使用 CPU，默认使用一半逻辑线程；
+- 没有真实 GPU：直接使用 CPU，默认使用一半逻辑线程（2 核及以上机器至少 2 线程）；
 - 检测到真实 GPU：按照预设的 `backend=ask` 询问选择 CPU / GPU / Auto；
 - `worker_name=auto`：自动使用本机主机名（只保留字母数字，最多 16 位）；
 - 只有中心节点（8.22）需要加 `--with-bot`，其他 worker 节点不加：

@@ -377,7 +377,11 @@ WORKER="$(printf '%s' "$WORKER" | tr -cd 'A-Za-z0-9' | cut -c1-16)"
 [[ "$PUZZLE" =~ ^[0-9]+$ ]] || die "Puzzle number must be numeric."
 
 if [[ "$BACKEND" == "cpu" || "$BACKEND" == "auto" ]]; then
-  default_threads="$(( $(nproc) / 2 ))"
+  cpu_count="$(nproc)"
+  default_threads="$(( cpu_count / 2 ))"
+  if (( cpu_count >= 2 && default_threads < 2 )); then
+    default_threads=2
+  fi
   (( default_threads < 1 )) && default_threads=1
   if [[ -z "$THREADS" || "$THREADS" == "auto" ]]; then
     if [[ "$USE_PRESET" -eq 0 && "$NONINTERACTIVE" -eq 0 && -z "${BTCPUZZLE_THREADS:-}" ]]; then
