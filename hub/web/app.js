@@ -176,6 +176,7 @@ function element(tag, className, text) {
 function buildWorkerCard(worker) {
   const card = element("article", "worker-card");
   const isXmr = worker.miner_mode === "xmr";
+  const isPaused = Boolean(worker.paused);
 
   const head = element("div", "worker-head");
   const title = element("div", "worker-title");
@@ -192,8 +193,9 @@ function buildWorkerCard(worker) {
   head.appendChild(title);
   const badges = element("div", "worker-badges");
   badges.appendChild(element("span", `mode-pill ${isXmr ? "xmr" : "btc"}`, isXmr ? "XMR" : "BTC"));
-  badges.appendChild(element("span", `status-pill ${worker.online ? "online" : "offline"}`,
-    worker.online ? "在线" : "离线"));
+  const statusClass = isPaused ? "paused" : (worker.online ? "online" : "offline");
+  const statusText = isPaused ? "已暂停" : (worker.online ? "在线" : "离线");
+  badges.appendChild(element("span", `status-pill ${statusClass}`, statusText));
   head.appendChild(badges);
   card.appendChild(head);
 
@@ -251,8 +253,10 @@ function buildWorkerCard(worker) {
   const switchButton = element("button", "card-button",
     isXmr ? "切到 BTC Puzzle" : "切到 XMR");
   switchButton.type = "button";
-  switchButton.disabled = !isXmr && !worker.xmr_available;
-  if (switchButton.disabled) {
+  switchButton.disabled = isPaused || (!isXmr && !worker.xmr_available);
+  if (isPaused) {
+    switchButton.title = "设备已暂停，请先启动挖矿";
+  } else if (!isXmr && !worker.xmr_available) {
     switchButton.title = "该设备尚未安装 XMRig，请先在设备上运行新版安装器";
   }
   switchButton.addEventListener("click", () => confirmSwitchMiner(worker, isXmr ? "btcpuzzle" : "xmr"));
@@ -260,21 +264,35 @@ function buildWorkerCard(worker) {
 
   const threadsButton = element("button", "card-button", "改线程");
   threadsButton.type = "button";
-  threadsButton.disabled = !isXmr && worker.backend !== "cpu";
-  if (threadsButton.disabled) threadsButton.title = "仅 CPU 后端可调整挖矿线程";
+  threadsButton.disabled = isPaused || (!isXmr && worker.backend !== "cpu");
+  if (isPaused) {
+    threadsButton.title = "设备已暂停，请先启动挖矿";
+  } else if (threadsButton.disabled) {
+    threadsButton.title = "仅 CPU 后端可调整挖矿线程";
+  }
   threadsButton.addEventListener("click", () => openThreadsDialog(worker));
   actions.appendChild(threadsButton);
 
   if (isXmr) {
     const autoTuneButton = element("button", "card-button", "自动调优");
     autoTuneButton.type = "button";
+    autoTuneButton.disabled = isPaused;
     autoTuneButton.title = "自动检测 CPU 拓扑、内存、HugePages、MSR，并重新生成 XMRig 配置";
     autoTuneButton.addEventListener("click", () => confirmAutoTuneWorker(worker));
     actions.appendChild(autoTuneButton);
   }
 
+  const runButton = element("button", "card-button", isPaused ? "启动挖矿" : "停止挖矿");
+  runButton.type = "button";
+  runButton.addEventListener("click", () => (
+    isPaused ? confirmStartWorker(worker) : confirmStopWorker(worker)
+  ));
+  actions.appendChild(runButton);
+
   const restartButton = element("button", "card-button", isXmr ? "重启 XMR" : "重启 BTC");
   restartButton.type = "button";
+  restartButton.disabled = isPaused;
+  if (isPaused) restartButton.title = "设备已暂停，请先启动挖矿";
   restartButton.addEventListener("click", () => confirmRestartWorker(worker));
   actions.appendChild(restartButton);
   card.appendChild(actions);
@@ -380,6 +398,24 @@ async function confirmAutoTuneWorker(worker) {
   await sendDeviceCommand(worker.device_id, "set_threads", "auto");
 }
 
+async function confirmStopWorker(worker) {
+  const name = workerDisplayName(worker);
+  const mode = worker.miner_mode === "xmr" ? "XMR" : "BTC Puzzle";
+  if (!window.confirm(`确认暂停 ${name} 的 ${mode} 挖矿？\n会停止并禁用当前矿工服务，保留配置和进度；网页会显示“已暂停”。`)) {
+    return;
+  }
+  await sendDeviceCommand(worker.device_id, "stop_miner", "");
+}
+
+async function confirmStartWorker(worker) {
+  const name = workerDisplayName(worker);
+  const mode = worker.miner_mode === "xmr" ? "XMR" : "BTC Puzzle";
+  if (!window.confirm(`确认启动 ${name} 的 ${mode} 挖矿？`)) {
+    return;
+  }
+  await sendDeviceCommand(worker.device_id, "start_miner", "");
+}
+
 let toastTimer = null;
 
 function showToast(message, isError = false) {
@@ -411,6 +447,10 @@ async function sendDeviceCommand(deviceID, action, value = "") {
       showToast(`命令 #${command?.id ?? "?"} 已下发，正在切换到 ${value === "xmr" ? "XMR" : "BTC Puzzle"}…`);
     } else if (action === "set_threads" && value === "auto") {
       showToast(`命令 #${command?.id ?? "?"} 已下发，正在自动检测并调优 XMRig…`);
+    } else if (action === "stop_miner") {
+      showToast(`命令 #${command?.id ?? "?"} 已下发，正在暂停挖矿…`);
+    } else if (action === "start_miner") {
+      showToast(`命令 #${command?.id ?? "?"} 已下发，正在启动挖矿…`);
     } else if (command?.status === "done") {
       showToast(`命令 #${command.id} 已完成：${command.result || "ok"}`);
     } else {

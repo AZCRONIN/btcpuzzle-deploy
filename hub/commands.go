@@ -144,6 +144,12 @@ func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+	case "start_miner", "stop_miner":
+		if value != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": action + " 不接受参数"})
+			return
+		}
+
 	case "switch_miner":
 		value = normalizeMinerMode(value)
 		if value == "" {

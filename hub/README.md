@@ -140,6 +140,7 @@ Hub 模式下安装器会自动启用 `btcpuzzle-reporter.service`。reporter �
 - 切换矿工：在 `btcpuzzle.service` 与 `xmrig.service` 之间互斥切换
 - 线程数：修改当前矿工线程数；BTC 改 `cpu_threads`，XMR 改 `xmr_threads` 并重建 XMRig 配置
 - 自动调优（仅 XMR 模式）：重新检测 CPU 拓扑、内存、HugePages、MSR，重新计算线程与 CPU 绑定并重启 XMRig
+- 暂停/启动挖矿：停止并禁用当前矿工服务，保留所选模式和进度；网页显示“已暂停”，恢复时重新启用并启动同一个矿工
 - 重启挖矿：重启当前矿工服务
 
 命令会记入 SQLite 命令队列。矿机 reporter 使用 HTTP 长轮询

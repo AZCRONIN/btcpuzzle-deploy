@@ -454,6 +454,11 @@ h1 {
   background: var(--red-soft);
 }
 
+.status-pill.paused {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+}
+
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

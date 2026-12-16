@@ -53,6 +53,8 @@ type Worker struct {
 	XMRConnected      bool    `json:"xmr_connected"`
 	RangeHex          string  `json:"range_hex"`
 	Online            bool    `json:"online"`
+	ServiceActive     bool    `json:"service_active"`
+	Paused            bool    `json:"paused"`
 	OnlineSeconds     int64   `json:"online_seconds"`
 	TotalOnlineSecs   int64   `json:"total_online_seconds"`
 	LastSeen          int64   `json:"last_seen"`

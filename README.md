@@ -56,7 +56,7 @@ Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{wo
 - XMRig 每次服务启动都会检查 GitHub 最新正式版并校验 SHA-256，按版本缓存；下载失败时回退到已安装版本。
 - 自动检测 CPU 物理核心/超线程拓扑、内存、MSR 和 HugePages，自动选择线程数、CPU 绑定、RandomX `fast/light` 模式与 1GB 页策略。
 - 安装/调优时可自动配置并持久化 2MB HugePages（`/etc/sysctl.d/99-xmrig-hugepages.conf`）；MSR 不可用时自动关闭 `rdmsr/wrmsr`，不再输出无意义警告。
-- 网页可切换 `BTC Puzzle` / `XMR`、修改当前矿工线程数、一键“自动调优”、重启当前矿工、重命名设备。
+- 网页可切换 `BTC Puzzle` / `XMR`、暂停/启动当前矿工、修改线程数、一键“自动调优”、重启当前矿工、重命名设备。暂停会停止并禁用当前矿工服务，但保留模式、配置和进度；网页显示“已暂停”。
 - 网页约每 5 秒通过 HTTP 上报 XMR 算力、shares、HugePages、连接状态；不使用 WebSocket。
 - Telegram 不主动通知 XMR payout / 上下线；仅 `keyFound` 主动推送，`/status`、`/hashrate`、`/online` 可手动查看 XMR 状态。
 

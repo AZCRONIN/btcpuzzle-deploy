@@ -685,6 +685,24 @@ func TestXMRMetricsSwitchAndTelegramStatus(t *testing.T) {
 		!strings.Contains(out.Body.String(), `"value":"auto"`) {
 		t.Fatalf("XMR auto-tune command status=%d body=%s", out.Code, out.Body.String())
 	}
+	postControl := func(deviceID, action string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/commands", bytes.NewReader(mustJSON(t, map[string]any{
+			"device_id": deviceID,
+			"action":    action,
+			"value":     "",
+		})))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "btcpuzzle-hub")
+		req.AddCookie(cookie)
+		out := httptest.NewRecorder()
+		env.handler.ServeHTTP(out, req)
+		return out
+	}
+	for _, action := range []string{"stop_miner", "start_miner"} {
+		if out := postControl("rig-xmr", action); out.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", action, out.Code, out.Body.String())
+		}
+	}
 
 	if rec := env.doJSON(t, http.MethodPost,
 		"/agent/"+env.cfg.RelayToken+"/d/rig-no-xmr/register",
@@ -724,8 +742,8 @@ func TestXMRMetricsSwitchAndTelegramStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, worker := range dash.Workers {
-		if worker.DeviceID == "rig-xmr" && (worker.Online || worker.XMRConnected) {
-			t.Fatalf("dead xmrig reported online: %+v", worker)
+		if worker.DeviceID == "rig-xmr" && (worker.Online || worker.XMRConnected || !worker.Paused) {
+			t.Fatalf("paused xmrig status incorrect: %+v", worker)
 		}
 	}
 }

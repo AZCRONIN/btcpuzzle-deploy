@@ -98,6 +98,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			last_seen INTEGER NOT NULL DEFAULT 0,
 			online_since INTEGER NOT NULL DEFAULT 0,
 			explicit_offline INTEGER NOT NULL DEFAULT 0,
+			service_active INTEGER NOT NULL DEFAULT 0,
 			ranges_scanned INTEGER NOT NULL DEFAULT 0,
 			online_seconds_total INTEGER NOT NULL DEFAULT 0,
 			progress_hex TEXT NOT NULL DEFAULT '',
@@ -180,6 +181,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"xmr_hugepages_allocated", `ALTER TABLE workers ADD COLUMN xmr_hugepages_allocated INTEGER NOT NULL DEFAULT 0`},
 		{"xmr_hugepages_total", `ALTER TABLE workers ADD COLUMN xmr_hugepages_total INTEGER NOT NULL DEFAULT 0`},
 		{"xmr_connected", `ALTER TABLE workers ADD COLUMN xmr_connected INTEGER NOT NULL DEFAULT 0`},
+		{"service_active", `ALTER TABLE workers ADD COLUMN service_active INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := s.ensureColumn(ctx, "workers", column.name, column.ddl); err != nil {
 			return err
@@ -650,6 +652,10 @@ func (s *Store) recordMetrics(ctx context.Context, req MetricsRequest, now int64
 	if req.XMRAvailable {
 		xmrAvailable = 1
 	}
+	serviceActive := 0
+	if req.ServiceActive {
+		serviceActive = 1
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -695,12 +701,12 @@ WHERE device_id = ?`, minerMode, xmrAvailable, req.CPUThreads, now, deviceID); e
 	}
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO workers(id, device_id, worker_name, puzzle, miner_mode,
-                    last_seen, online_since, explicit_offline, online_seconds_total,
+                    last_seen, online_since, explicit_offline, service_active, online_seconds_total,
                     xmr_hashrate, xmr_hashrate_1m, xmr_hashrate_15m,
                     xmr_shares_good, xmr_shares_total, xmr_uptime,
                     xmr_hugepages_allocated, xmr_hugepages_total, xmr_connected,
                     created_at, updated_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     puzzle = CASE WHEN excluded.puzzle > 0 THEN excluded.puzzle ELSE workers.puzzle END,
     miner_mode = excluded.miner_mode,
@@ -708,6 +714,7 @@ ON CONFLICT(id) DO UPDATE SET
     last_seen = excluded.last_seen,
     online_since = excluded.online_since,
     explicit_offline = excluded.explicit_offline,
+    service_active = excluded.service_active,
     online_seconds_total = excluded.online_seconds_total,
     xmr_hashrate = excluded.xmr_hashrate,
     xmr_hashrate_1m = excluded.xmr_hashrate_1m,
@@ -720,7 +727,7 @@ ON CONFLICT(id) DO UPDATE SET
     xmr_connected = excluded.xmr_connected,
     updated_at = excluded.updated_at`,
 		id, deviceID, workerName, req.Puzzle, minerMode,
-		now, onlineSince, explicitOffline, totalOnline,
+		now, onlineSince, explicitOffline, serviceActive, totalOnline,
 		hashrate, hashrate1m, hashrate15m,
 		req.XMRSharesGood, req.XMRSharesTotal, req.XMRUptime,
 		req.XMRHugePagesAlloc, req.XMRHugePagesTotal, xmrConnected,
@@ -802,7 +809,7 @@ SELECT w.id, w.device_id, COALESCE(d.hostname, ''), COALESCE(d.display_name, '')
        w.progress_hex, w.progress_done, w.progress_total, w.progress_saved_at, w.updated_at,
        w.miner_mode, w.xmr_hashrate, w.xmr_hashrate_1m, w.xmr_hashrate_15m,
        w.xmr_shares_good, w.xmr_shares_total, w.xmr_uptime,
-       w.xmr_hugepages_allocated, w.xmr_hugepages_total, w.xmr_connected
+	       w.xmr_hugepages_allocated, w.xmr_hugepages_total, w.xmr_connected, w.service_active
 FROM workers w
 LEFT JOIN devices d ON d.device_id = w.device_id`)
 	if err != nil {
@@ -821,6 +828,7 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 		var xmrAvailable int
 		var workerMode string
 		var xmrConnected int
+		var serviceActive int
 		if err := rows.Scan(
 			&w.ID, &w.DeviceID, &w.Hostname, &w.DisplayName, &w.WorkerName, &w.Puzzle,
 			&w.Backend, &deviceMode, &xmrAvailable, &w.CPUThreads, &w.CPUTotalThreads, &w.CPUModel, &w.ClientVersion,
@@ -829,7 +837,7 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 			&progressHex, &w.ProgressDone, &w.ProgressTotal, &w.ProgressSavedAt, &w.UpdatedAt,
 			&workerMode, &w.XMRHashrate, &w.XMRHashrate1m, &w.XMRHashrate15m,
 			&w.XMRSharesGood, &w.XMRSharesTotal, &w.XMRUptime,
-			&w.XMRHugePagesAlloc, &w.XMRHugePagesTotal, &xmrConnected,
+			&w.XMRHugePagesAlloc, &w.XMRHugePagesTotal, &xmrConnected, &serviceActive,
 		); err != nil {
 			return Dashboard{}, err
 		}
@@ -842,7 +850,9 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 		}
 		w.XMRAvailable = xmrAvailable != 0
 		w.XMRConnected = xmrConnected != 0
+		w.ServiceActive = serviceActive != 0
 		w.Online = explicitOffline == 0 && w.LastSeen > 0 && now-w.LastSeen <= s.offlineAfter
+		w.Paused = !w.ServiceActive && explicitOffline != 0 && w.LastSeen > 0 && now-w.LastSeen <= s.offlineAfter
 		w.TotalOnlineSecs = storedOnlineTotal
 		if w.Online && onlineSince > 0 {
 			w.OnlineSeconds = now - onlineSince

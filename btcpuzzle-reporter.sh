@@ -520,6 +520,44 @@ execute_command_body() {
         result="invalid miner mode"
       fi
       ;;
+    stop_miner)
+      local service
+      if [[ "$mode" == "xmr" ]]; then
+        service="xmrig.service"
+      else
+        service="btcpuzzle.service"
+      fi
+      systemctl disable --now "$service" >/dev/null 2>&1 || systemctl stop "$service" >/dev/null 2>&1 || true
+      if systemctl is-active --quiet "$service" 2>/dev/null; then
+        result="could not stop $service"
+      else
+        status="done"
+        result="miner paused; mode kept as $mode"
+      fi
+      ;;
+    start_miner)
+      if [[ "$mode" == "xmr" ]]; then
+        if ! xmr_configured || ! write_xmrig_config; then
+          result="XMRig config is not available on this device"
+        else
+          systemctl enable xmrig.service >/dev/null 2>&1 || true
+          if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
+            status="done"
+            result="XMRig resumed; miner running"
+          else
+            result="XMRig start not confirmed"
+          fi
+        fi
+      else
+        systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
+        if systemctl restart btcpuzzle.service >/dev/null 2>&1 && wait_for_client; then
+          status="done"
+          result="btcpuzzle resumed; client running"
+        else
+          result="btcpuzzle start not confirmed"
+        fi
+      fi
+      ;;
     set_threads)
       local threads total_threads
       threads="$(sanitize_num "$value")"
