@@ -5,6 +5,7 @@ set -uo pipefail
 
 DATA_DIR="${BTCPUZZLE_HOME:-/opt/btcpuzzle-data}"
 CONF="$DATA_DIR/pool.conf"
+XMR_CONF="${BTCPUZZLE_XMR_CONF:-$DATA_DIR/xmr.conf}"
 XMRIG_HOME="${XMRIG_HOME:-/opt/xmrig}"
 XMRIG_CONFIG="${XMRIG_CONFIG:-$XMRIG_HOME/config.json}"
 XMRIG_WRITER="${XMRIG_WRITER:-$XMRIG_HOME/config-writer.sh}"
@@ -118,10 +119,10 @@ http_post() {
 
 xmr_configured() {
   local wallet host port password version
-  wallet="$(conf_value "$CONF" xmr_wallet)"
-  host="$(conf_value "$CONF" xmr_proxy_host)"
-  port="$(conf_value "$CONF" xmr_proxy_port)"
-  password="$(conf_value "$CONF" xmr_proxy_password)"
+  wallet="$(conf_value "$XMR_CONF" xmr_wallet)"
+  host="$(conf_value "$XMR_CONF" xmr_proxy_host)"
+  port="$(conf_value "$XMR_CONF" xmr_proxy_port)"
+  password="$(conf_value "$XMR_CONF" xmr_proxy_password)"
   version="$(tr -d '[:space:]' < "$XMRIG_HOME/current-version" 2>/dev/null || true)"
   [[ -n "$wallet" && -n "$host" && -n "$port" && -n "$password" \
     && -x "$XMRIG_WRITER" && -f "$XMRIG_CONFIG" \
@@ -132,7 +133,7 @@ xmr_configured() {
 thread_count_for_mode() {
   local mode="$1" threads
   if [[ "$mode" == "xmr" ]]; then
-    threads="$(conf_value "$CONF" xmr_threads)"
+    threads="$(conf_value "$XMR_CONF" xmr_threads)"
     [[ -n "$threads" ]] || threads="$(conf_value "$CONF" cpu_threads)"
   else
     threads="$(conf_value "$CONF" cpu_threads)"
@@ -208,8 +209,8 @@ XMR_CONNECTED=0
 
 parse_xmr_summary() {
   local token port body hash_obj total_arr vals hp_obj first_uptime
-  token="$(conf_value "$CONF" xmr_api_token)"
-  port="$(conf_value "$CONF" xmr_api_port)"
+  token="$(conf_value "$XMR_CONF" xmr_api_token)"
+  port="$(conf_value "$XMR_CONF" xmr_api_port)"
   [[ -n "$token" && "$port" =~ ^[0-9]{1,5}$ ]] || return 1
   body="$(curl -fsS --connect-timeout 2 --max-time 4 \
     -H "Authorization: Bearer $token" \
@@ -370,7 +371,7 @@ post_command_result() {
 }
 
 update_conf_key() {
-  local key="$1" value="$2" tmp
+  local file="$1" key="$2" value="$3" tmp
   tmp="$(mktemp "$DATA_DIR/.pool.conf.XXXXXX")" || return 1
   chmod 600 "$tmp" 2>/dev/null || true
   if ! awk -v k="$key" -v v="$value" '
@@ -384,21 +385,21 @@ update_conf_key() {
     END {
       if (!done) print k "=" v
     }
-  ' "$CONF" > "$tmp"; then
+  ' "$file" > "$tmp"; then
     rm -f -- "$tmp"
     return 1
   fi
-  if ! mv -f -- "$tmp" "$CONF"; then
+  if ! mv -f -- "$tmp" "$file"; then
     rm -f -- "$tmp"
     return 1
   fi
-  chmod 600 "$CONF" 2>/dev/null || true
+  chmod 600 "$file" 2>/dev/null || true
   return 0
 }
 
 write_xmrig_config() {
   [[ -x "$XMRIG_WRITER" ]] || return 1
-  BTCPUZZLE_HOME="$DATA_DIR" XMRIG_HOME="$XMRIG_HOME" "$XMRIG_WRITER"
+  BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_HOME" "$XMRIG_WRITER"
 }
 
 wait_for_client() {
@@ -418,8 +419,8 @@ wait_for_client() {
 
 wait_for_xmrig() {
   local token port i
-  token="$(conf_value "$CONF" xmr_api_token)"
-  port="$(conf_value "$CONF" xmr_api_port)"
+  token="$(conf_value "$XMR_CONF" xmr_api_token)"
+  port="$(conf_value "$XMR_CONF" xmr_api_port)"
   [[ -n "$token" && "$port" =~ ^[0-9]{1,5}$ ]] || return 1
   for i in $(seq 1 45); do
     if curl -fsS --connect-timeout 2 --max-time 3 \
@@ -516,7 +517,7 @@ execute_command_body() {
       if [[ "$value" =~ ^[0-9]{1,4}$ ]] && (( 10#$value <= 4096 && 10#$value <= total_threads )); then
         threads="$((10#$value))"
         if [[ "$mode" == "xmr" ]]; then
-          if update_conf_key xmr_threads "$threads" && write_xmrig_config; then
+          if update_conf_key "$XMR_CONF" xmr_threads "$threads" && write_xmrig_config; then
             if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
               status="done"
               result="XMRig threads updated; miner running"
@@ -527,7 +528,7 @@ execute_command_body() {
             result="could not update XMRig config"
           fi
         else
-          if update_conf_key cpu_threads "$threads"; then
+          if update_conf_key "$CONF" cpu_threads "$threads"; then
             if systemctl restart btcpuzzle.service >/dev/null 2>&1 && wait_for_client; then
               status="done"
               result="btcpuzzle threads updated; client running"

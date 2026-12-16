@@ -17,7 +17,8 @@
 | `pool.conf.example` | 官方 v2 配置模板，包含令牌、CPU、Telegram、Webhook、RSA 加密等字段 |
 | `btcpuzzle-launcher.sh` | Debian / Ubuntu 一条命令启动器，自动拉取并校验最新版 Linux x64 包 |
 | `xmrig-launcher.sh` | XMRig 自动更新启动器：拉取官方最新 Linux static x64、校验 SHA-256、按版本缓存 |
-| `xmrig-config.sh` | 从 root-only `pool.conf` 生成 `/opt/xmrig/config.json`（钱包、代理密码不离开本机） |
+| `xmrig-config.sh` | 从 root-only `xmr.conf` 生成 `/opt/xmrig/config.json`（钱包、代理密码不离开本机） |
+| `xmr.conf.example` | XMRig 独立配置模板；不能把 XMR 字段写进 btcpuzzle 的 `pool.conf` |
 | `btcpuzzle.service.example` | Debian systemd 服务模板（需要手动安装才会注册为服务） |
 | `install-debian.sh` | Debian/Ubuntu 一键安装器：检测 GPU、写配置、拉最新版、注册并启动 systemd 服务 |
 | `deploy-preset.sh` / `preset/pool.preset.conf.gpg` | 零填写部署：提示输入一次预设密码，解密预置配置后自动安装 |
@@ -51,7 +52,7 @@ Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{wo
 
 - XMRig 不直连 SupportXMR，也不直连 `btcpuzzle.info`；它只连接 `https://btc.118878.xyz` 上的 Hub 和 `btc.118878.xyz:8443` 的 XMRig Proxy。
 - 8443 是 `xmrig-proxy` 直接监听的独立原生 TLS 端口，**不需要配置 1Panel/OpenResty 反向代理**；443 继续只给 Puzzle 中心使用。
-- 钱包地址、代理访问密码、XMR 线程数都在 root-only `pool.conf` / 加密预设里，网页不能修改钱包和矿池地址。
+- 钱包地址、代理访问密码、XMR 线程数都在 root-only `/opt/btcpuzzle-data/xmr.conf` 和加密预设里，网页不能修改钱包和矿池地址。官方 btcpuzzle 客户端会拒绝未知的 `pool.conf` 字段，所以 XMR 配置必须独立保存。
 - 网页可切换 `BTC Puzzle` / `XMR`、修改当前矿工线程数、重启当前矿工、重命名设备。
 - 网页约每 5 秒通过 HTTP 上报 XMR 算力、shares、HugePages、连接状态；不使用 WebSocket。
 - Telegram 不主动通知 XMR payout / 上下线；仅 `keyFound` 主动推送，`/status`、`/hashrate`、`/online` 可手动查看 XMR 状态。

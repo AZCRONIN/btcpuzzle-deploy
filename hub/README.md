@@ -194,7 +194,7 @@ sudo ./install-xmrig-proxy.sh \
 
 脚本会下载并校验官方 `xmrig-proxy` 静态包，生成 `/etc/xmrig-proxy/proxy.env` 和 `config.json`（权限 600），注册 `xmrig-proxy.service`；证书文件变化时由 systemd path 自动重启。
 
-矿机的 `pool.conf` 中保存：
+矿机的 `/opt/btcpuzzle-data/xmr.conf`（权限 600，独立于官方客户端解析的 `pool.conf`）中保存：
 
 ```ini
 xmr_wallet=<Monero 钱包>

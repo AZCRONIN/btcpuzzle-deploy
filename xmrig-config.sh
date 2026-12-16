@@ -4,7 +4,8 @@
 set -Eeuo pipefail
 
 DATA_DIR="${BTCPUZZLE_HOME:-/opt/btcpuzzle-data}"
-CONF="${BTCPUZZLE_CONFIG:-$DATA_DIR/pool.conf}"
+POOL_CONF="${BTCPUZZLE_CONFIG:-$DATA_DIR/pool.conf}"
+XMR_CONF="${BTCPUZZLE_XMR_CONF:-$DATA_DIR/xmr.conf}"
 XMRIG_HOME="${XMRIG_HOME:-/opt/xmrig}"
 OUT="${XMRIG_CONFIG:-$XMRIG_HOME/config.json}"
 
@@ -21,23 +22,23 @@ conf_value() {
   printf '%s' "${line#*=}" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'
 }
 
-[[ -f "$CONF" ]] || die "missing $CONF"
+[[ -f "$XMR_CONF" ]] || die "missing $XMR_CONF"
 
-wallet="$(conf_value "$CONF" xmr_wallet)"
-proxy_host="$(conf_value "$CONF" xmr_proxy_host)"
-proxy_port="$(conf_value "$CONF" xmr_proxy_port)"
-proxy_password="$(conf_value "$CONF" xmr_proxy_password)"
-api_token="$(conf_value "$CONF" xmr_api_token)"
-api_port="$(conf_value "$CONF" xmr_api_port)"
-threads="$(conf_value "$CONF" xmr_threads)"
-api_url="$(conf_value "$CONF" api_url)"
+wallet="$(conf_value "$XMR_CONF" xmr_wallet)"
+proxy_host="$(conf_value "$XMR_CONF" xmr_proxy_host)"
+proxy_port="$(conf_value "$XMR_CONF" xmr_proxy_port)"
+proxy_password="$(conf_value "$XMR_CONF" xmr_proxy_password)"
+api_token="$(conf_value "$XMR_CONF" xmr_api_token)"
+api_port="$(conf_value "$XMR_CONF" xmr_api_port)"
+threads="$(conf_value "$XMR_CONF" xmr_threads)"
+api_url="$(conf_value "$POOL_CONF" api_url)"
 device_id=""
 if [[ "$api_url" == */d/*/api* ]]; then
   api_base="${api_url%/api}"
   device_id="${api_base##*/d/}"
 fi
 if [[ -z "$device_id" || "$device_id" == */* ]]; then
-  device_id="$(conf_value "$CONF" worker_name)"
+  device_id="$(conf_value "$POOL_CONF" worker_name)"
 fi
 
 [[ "$wallet" =~ ^[1-9A-HJ-NP-Za-km-z]{90,110}$ ]] || die "xmr_wallet is missing or invalid"

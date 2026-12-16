@@ -198,6 +198,7 @@ if [[ "$REPO_DIR" != "$INSTALL_DIR" ]]; then
   install -m 755 "$REPO_DIR/xmrig-config.sh" "$XMRIG_DIR/config-writer.sh"
   install -m 644 "$REPO_DIR/README.md" "$INSTALL_DIR/README.md"
   install -m 644 "$REPO_DIR/pool.conf.example" "$INSTALL_DIR/pool.conf.example"
+  install -m 644 "$REPO_DIR/xmr.conf.example" "$INSTALL_DIR/xmr.conf.example"
   install -m 644 "$REPO_DIR/btcpuzzle.service.example" "$INSTALL_DIR/btcpuzzle.service.example"
   install -m 644 "$REPO_DIR/btcpuzzle-bot.service.example" "$INSTALL_DIR/btcpuzzle-bot.service.example"
   install -m 755 "$REPO_DIR/btcpuzzle-bot.py" "$INSTALL_DIR/btcpuzzle-bot.py"
@@ -213,6 +214,7 @@ conf_value() {
 }
 
 CONF="$DATA_DIR/pool.conf"
+XMR_CONF="$DATA_DIR/xmr.conf"
 EXISTING_TOKEN=""
 EXISTING_WORKER=""
 EXISTING_PUZZLE=""
@@ -246,13 +248,13 @@ if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_SAVE_KEY="$(conf_value "$CONF" save_key)"
   EXISTING_CUSTOM_RANGE="$(conf_value "$CONF" custom_range)"
   EXISTING_API_URL="$(conf_value "$CONF" api_url)"
-  EXISTING_XMR_WALLET="$(conf_value "$CONF" xmr_wallet)"
-  EXISTING_XMR_PROXY_HOST="$(conf_value "$CONF" xmr_proxy_host)"
-  EXISTING_XMR_PROXY_PORT="$(conf_value "$CONF" xmr_proxy_port)"
-  EXISTING_XMR_PROXY_PASSWORD="$(conf_value "$CONF" xmr_proxy_password)"
-  EXISTING_XMR_THREADS="$(conf_value "$CONF" xmr_threads)"
-  EXISTING_XMR_API_PORT="$(conf_value "$CONF" xmr_api_port)"
-  EXISTING_XMR_API_TOKEN="$(conf_value "$CONF" xmr_api_token)"
+  EXISTING_XMR_WALLET="$(conf_value "$XMR_CONF" xmr_wallet)"
+  EXISTING_XMR_PROXY_HOST="$(conf_value "$XMR_CONF" xmr_proxy_host)"
+  EXISTING_XMR_PROXY_PORT="$(conf_value "$XMR_CONF" xmr_proxy_port)"
+  EXISTING_XMR_PROXY_PASSWORD="$(conf_value "$XMR_CONF" xmr_proxy_password)"
+  EXISTING_XMR_THREADS="$(conf_value "$XMR_CONF" xmr_threads)"
+  EXISTING_XMR_API_PORT="$(conf_value "$XMR_CONF" xmr_api_port)"
+  EXISTING_XMR_API_TOKEN="$(conf_value "$XMR_CONF" xmr_api_token)"
 fi
 
 ask() {
@@ -613,7 +615,17 @@ chmod 600 "$tmp_conf"
   printf 'save_key=%s\n' "$SAVE_KEY"
   printf 'custom_range=%s\n' "$CUSTOM_RANGE"
   printf 'api_url=%s\n' "$API_URL"
-  if [[ -n "$XMR_WALLET" ]]; then
+} > "$tmp_conf"
+chmod 600 "$tmp_conf"
+mv -f -- "$tmp_conf" "$CONF"
+trap - EXIT
+
+info "Configuration written to $CONF (mode 600)."
+if [[ -n "$XMR_WALLET" ]]; then
+  tmp_xmr="$(mktemp "$DATA_DIR/.xmr.conf.XXXXXX")"
+  trap 'rm -f -- "$tmp_xmr"' EXIT
+  chmod 600 "$tmp_xmr"
+  {
     printf 'xmr_wallet=%s\n' "$XMR_WALLET"
     printf 'xmr_proxy_host=%s\n' "$XMR_PROXY_HOST"
     printf 'xmr_proxy_port=%s\n' "$XMR_PROXY_PORT"
@@ -621,18 +633,17 @@ chmod 600 "$tmp_conf"
     printf 'xmr_threads=%s\n' "$XMR_THREADS"
     printf 'xmr_api_port=%s\n' "$XMR_API_PORT"
     printf 'xmr_api_token=%s\n' "$XMR_API_TOKEN"
-  fi
-} > "$tmp_conf"
-chmod 600 "$tmp_conf"
-mv -f -- "$tmp_conf" "$CONF"
-trap - EXIT
-
-info "Configuration written to $CONF (mode 600)."
+  } > "$tmp_xmr"
+  chmod 600 "$tmp_xmr"
+  mv -f -- "$tmp_xmr" "$XMR_CONF"
+  trap - EXIT
+  info "XMR configuration written to $XMR_CONF (mode 600)."
+fi
 BTCPUZZLE_HOME="$DATA_DIR" "$INSTALL_DIR/btcpuzzle-launcher.sh" --update-only
 
 XMR_CONFIGURED=0
 if [[ -n "$XMR_WALLET" ]]; then
-  BTCPUZZLE_HOME="$DATA_DIR" XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/config-writer.sh"
+  BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/config-writer.sh"
   if XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/xmrig-launcher.sh" --update-only; then
     XMR_CONFIGURED=1
   else
@@ -719,6 +730,7 @@ if [[ "$API_URL" == *"/r/"*"/api"* ]]; then
     printf 'User=root\n'
     printf 'UMask=0077\n'
     printf 'Environment=BTCPUZZLE_HOME=%s\n' "$DATA_DIR"
+    printf 'Environment=BTCPUZZLE_XMR_CONF=%s\n' "$XMR_CONF"
     printf 'Environment=XMRIG_HOME=%s\n' "$XMRIG_DIR"
     printf 'Environment=XMRIG_CONFIG=%s\n' "$XMRIG_DIR/config.json"
     printf 'Environment=XMRIG_WRITER=%s\n' "$XMRIG_DIR/config-writer.sh"
