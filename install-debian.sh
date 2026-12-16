@@ -700,14 +700,14 @@ systemctl daemon-reload
 # existing install always wins, so re-running the installer never switches
 # a running device between BTC and XMR.
 CURRENT_MODE="btcpuzzle"
-if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
+if [[ -n "$XMR_WALLET" ]]; then
   CURRENT_MODE="xmr"
 fi
 if [[ -f "$DATA_DIR/miner-mode" ]]; then
   saved_mode="$(tr -d '[:space:]' < "$DATA_DIR/miner-mode" 2>/dev/null || true)"
   case "${saved_mode,,}" in
     xmr)
-      if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
+      if [[ -n "$XMR_WALLET" ]]; then
         CURRENT_MODE="xmr"
       fi
       ;;
@@ -723,8 +723,13 @@ mv -f -- "$tmp_mode" "$DATA_DIR/miner-mode"
 
 if [[ "$CURRENT_MODE" == "xmr" ]]; then
   systemctl disable --now btcpuzzle.service >/dev/null 2>&1 || true
-  systemctl enable xmrig.service >/dev/null 2>&1 || true
-  systemctl restart xmrig.service
+  if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
+    systemctl enable xmrig.service >/dev/null 2>&1 || true
+    systemctl restart xmrig.service
+  else
+    systemctl disable --now xmrig.service >/dev/null 2>&1 || true
+    info "WARN: XMR is configured but XMRig is not ready; no miner was started instead of falling back to BTC."
+  fi
 else
   systemctl disable --now xmrig.service >/dev/null 2>&1 || true
   systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
