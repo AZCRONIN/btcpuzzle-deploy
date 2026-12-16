@@ -182,12 +182,15 @@ fi
 [[ "$needed" -eq 0 ]] || affinity_csv=""
 
 hugepages_target=0
-hugepages_applied="unchanged"
+current_hugepages=0
+if [[ -r /proc/sys/vm/nr_hugepages ]]; then
+  current_hugepages="$(tr -cd '0-9' < /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)"
+  [[ -n "$current_hugepages" ]] || current_hugepages=0
+fi
+hugepages_applied="$current_hugepages"
 if (( APPLY_SYSTEM == 1 )) && [[ "$randomx_mode" == "fast" || "$mem_total_kb" -ge 2097152 ]]; then
   hugepages_target="$(( (dataset_mb + cfg_threads * 2 + 128 + 1) / 2 ))"
   if [[ -r /proc/sys/vm/nr_hugepages ]]; then
-    current_hugepages="$(tr -cd '0-9' < /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)"
-    [[ -n "$current_hugepages" ]] || current_hugepages=0
     required_kb="$(( hugepages_target * 2048 ))"
     if (( hugepages_target > current_hugepages && mem_available_kb > required_kb + 524288 )); then
       if command -v sysctl >/dev/null 2>&1; then
