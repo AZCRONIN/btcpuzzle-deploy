@@ -43,6 +43,8 @@ Environment variables for non-interactive mode:
   BTCPUZZLE_TELEGRAM_TOKEN   Telegram bot token (optional)
   BTCPUZZLE_TELEGRAM_CHAT_ID Telegram chat id (required if bot token is set)
   BTCPUZZLE_API_SHARE_URL    HTTPS webhook URL (optional)
+  BTCPUZZLE_API_URL          Pool API base or hub relay API URL
+  BTCPUZZLE_DEVICE_ID        Stable device id used for {device_id} expansion
   BTCPUZZLE_PUBLIC_KEY_FILE  RSA public key PEM file (default: keys/user-public.pem)
   BTCPUZZLE_PROXY            Optional proxy for client + updater (installs proxychains4)
 EOF
@@ -179,6 +181,7 @@ if [[ "$REPO_DIR" != "$INSTALL_DIR" ]]; then
   install -m 644 "$REPO_DIR/btcpuzzle.service.example" "$INSTALL_DIR/btcpuzzle.service.example"
   install -m 644 "$REPO_DIR/btcpuzzle-bot.service.example" "$INSTALL_DIR/btcpuzzle-bot.service.example"
   install -m 755 "$REPO_DIR/btcpuzzle-bot.py" "$INSTALL_DIR/btcpuzzle-bot.py"
+  install -m 755 "$REPO_DIR/btcpuzzle-reporter.sh" "$INSTALL_DIR/btcpuzzle-reporter.sh"
 fi
 
 conf_value() {
@@ -201,6 +204,7 @@ EXISTING_WEBHOOK=""
 EXISTING_PUBKEY=""
 EXISTING_SAVE_KEY=""
 EXISTING_CUSTOM_RANGE=""
+EXISTING_API_URL=""
 
 if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_TOKEN="$(conf_value "$CONF" user_token)"
@@ -214,6 +218,7 @@ if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_PUBKEY="$(conf_value "$CONF" public_key)"
   EXISTING_SAVE_KEY="$(conf_value "$CONF" save_key)"
   EXISTING_CUSTOM_RANGE="$(conf_value "$CONF" custom_range)"
+  EXISTING_API_URL="$(conf_value "$CONF" api_url)"
 fi
 
 ask() {
@@ -254,6 +259,7 @@ PRESET_WEBHOOK=""
 PRESET_PUBKEY=""
 PRESET_SAVE_KEY=""
 PRESET_CUSTOM_RANGE=""
+PRESET_API_URL=""
 
 if [[ -n "$PRESET_FILE" ]]; then
   [[ -f "$PRESET_FILE" ]] || die "Preset file not found: $PRESET_FILE"
@@ -269,6 +275,7 @@ if [[ -n "$PRESET_FILE" ]]; then
   PRESET_PUBKEY="$(conf_value "$PRESET_FILE" public_key)"
   PRESET_SAVE_KEY="$(conf_value "$PRESET_FILE" save_key)"
   PRESET_CUSTOM_RANGE="$(conf_value "$PRESET_FILE" custom_range)"
+  PRESET_API_URL="$(conf_value "$PRESET_FILE" api_url)"
 fi
 
 if [[ "$USE_PRESET" -eq 1 ]]; then
@@ -283,6 +290,7 @@ if [[ "$USE_PRESET" -eq 1 ]]; then
   PUBKEY="$PRESET_PUBKEY"
   SAVE_KEY="${PRESET_SAVE_KEY:-false}"
   CUSTOM_RANGE="${PRESET_CUSTOM_RANGE:-none}"
+  API_URL="${PRESET_API_URL:-https://btcpuzzle.info/api}"
 else
   TOKEN="${BTCPUZZLE_USER_TOKEN:-$EXISTING_TOKEN}"
   WORKER="${BTCPUZZLE_WORKER_NAME:-$EXISTING_WORKER}"
@@ -295,6 +303,7 @@ else
   PUBKEY="${EXISTING_PUBKEY:-}"
   SAVE_KEY="${EXISTING_SAVE_KEY:-false}"
   CUSTOM_RANGE="${EXISTING_CUSTOM_RANGE:-none}"
+  API_URL="${BTCPUZZLE_API_URL:-${EXISTING_API_URL:-https://btcpuzzle.info/api}}"
 fi
 
 if [[ "$USE_PRESET" -eq 0 && "$NONINTERACTIVE" -eq 0 ]]; then
@@ -387,6 +396,24 @@ WORKER="$(printf '%s' "$WORKER" | tr -cd 'A-Za-z0-9' | cut -c1-16)"
 [[ -n "$WORKER" ]] || die "Worker name is empty after removing invalid characters."
 [[ "$PUZZLE" =~ ^[0-9]+$ ]] || die "Puzzle number must be numeric."
 
+if [[ -n "${BTCPUZZLE_DEVICE_ID:-}" ]]; then
+  DEVICE_ID="$BTCPUZZLE_DEVICE_ID"
+else
+  DEVICE_ID="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "$WORKER")"
+fi
+DEVICE_ID="$(printf '%s' "$DEVICE_ID" | tr '[:upper:]' '[:lower:]' | tr -cd 'A-Za-z0-9._-' | cut -c1-64)"
+[[ -n "$DEVICE_ID" ]] || DEVICE_ID="$WORKER"
+
+API_URL="${API_URL//\{device_id\}/$DEVICE_ID}"
+API_URL="${API_URL//\{worker\}/$WORKER}"
+WEBHOOK="${WEBHOOK//\{device_id\}/$DEVICE_ID}"
+WEBHOOK="${WEBHOOK//\{worker\}/$WORKER}"
+API_URL="${API_URL%/}"
+[[ -n "$API_URL" ]] || API_URL="https://btcpuzzle.info/api"
+if [[ "$API_URL" != https://* && "$API_URL" != http://localhost* && "$API_URL" != http://127.0.0.1* ]]; then
+  die "api_url must start with https:// (http:// only for localhost)."
+fi
+
 if [[ "$BACKEND" == "cpu" || "$BACKEND" == "auto" ]]; then
   cpu_count="$(nproc)"
   default_threads="$(( cpu_count / 2 ))"
@@ -462,8 +489,8 @@ if [[ "$SAVE_KEY" == "true" && -z "$PUBKEY" ]]; then
   die "save_key=true requires a public_key."
 fi
 
-probe_pool="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 "https://btcpuzzle.info/api/puzzle/${PUZZLE}/speed" 2>/dev/null || true)"
-[[ -n "$probe_pool" ]] || info "WARN: Could not reach btcpuzzle.info API right now; installation will continue."
+probe_pool="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 "${API_URL%/}/puzzle/${PUZZLE}/speed" 2>/dev/null || true)"
+[[ -n "$probe_pool" ]] || info "WARN: Could not reach the configured API URL right now; installation will continue."
 
 tmp_conf="$(mktemp "$DATA_DIR/.pool.conf.XXXXXX")"
 trap 'rm -f -- "$tmp_conf"' EXIT
@@ -482,6 +509,7 @@ chmod 600 "$tmp_conf"
   printf 'api_share_url=%s\n' "$WEBHOOK"
   printf 'save_key=%s\n' "$SAVE_KEY"
   printf 'custom_range=%s\n' "$CUSTOM_RANGE"
+  printf 'api_url=%s\n' "$API_URL"
 } > "$tmp_conf"
 chmod 600 "$tmp_conf"
 mv -f -- "$tmp_conf" "$CONF"
@@ -517,6 +545,32 @@ chmod 644 "$service_file"
 systemctl daemon-reload
 systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
 systemctl restart btcpuzzle.service
+
+reporter_file="/etc/systemd/system/btcpuzzle-reporter.service"
+if [[ "$API_URL" == *"/r/"*"/api"* ]]; then
+  {
+    printf '[Unit]\n'
+    printf 'Description=btcpuzzle hub metadata and progress reporter\n'
+    printf 'After=network-online.target\n'
+    printf 'Wants=network-online.target\n\n'
+    printf '[Service]\n'
+    printf 'Type=simple\n'
+    printf 'User=root\n'
+    printf 'UMask=0077\n'
+    printf 'Environment=BTCPUZZLE_HOME=%s\n' "$DATA_DIR"
+    printf 'ExecStart=/bin/bash %s/btcpuzzle-reporter.sh\n' "$INSTALL_DIR"
+    printf 'Restart=on-failure\n'
+    printf 'RestartSec=30\n\n'
+    printf '[Install]\n'
+    printf 'WantedBy=multi-user.target\n'
+  } > "$reporter_file"
+  chmod 644 "$reporter_file"
+  systemctl daemon-reload
+  systemctl enable btcpuzzle-reporter.service >/dev/null 2>&1 || true
+  systemctl restart btcpuzzle-reporter.service
+else
+  systemctl disable --now btcpuzzle-reporter.service >/dev/null 2>&1 || true
+fi
 
 if [[ "$WITH_BOT" -eq 1 ]]; then
   bot_file="/etc/systemd/system/btcpuzzle-bot.service"
@@ -559,6 +613,10 @@ if [[ "$WITH_BOT" -eq 1 ]]; then
 fi
 info ""
 info "Backend=$BACKEND, CPU threads=$THREADS, worker=$WORKER, puzzle=$PUZZLE"
+info "API URL: $API_URL"
+if [[ "$API_URL" == *"/r/"*"/api"* ]]; then
+  info "Hub reporter: active; Telegram key notifications are sent by the hub."
+fi
 info "View logs: journalctl -u btcpuzzle.service -f"
 
 if [[ -n "$TG_TOKEN" ]]; then

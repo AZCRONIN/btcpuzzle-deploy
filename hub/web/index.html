@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>BTC Puzzle 矿工中心</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="login-view" class="login-shell">
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="brand-mark" aria-hidden="true">₿</div>
+      <p class="eyebrow">PRIVATE MINING DASHBOARD</p>
+      <h1 id="login-title">BTC Puzzle 矿工中心</h1>
+      <p class="muted">输入管理密码查看设备在线状态、算力和密钥密文。</p>
+      <form id="login-form" class="login-form" autocomplete="off">
+        <label for="password">管理密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required minlength="1" placeholder="请输入强密码">
+        <button id="login-button" class="primary-button" type="submit">登录</button>
+        <p id="login-error" class="form-error" role="alert" aria-live="polite"></p>
+      </form>
+    </section>
+  </main>
+
+  <main id="app-view" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark small" aria-hidden="true">₿</div>
+        <div>
+          <p class="eyebrow">BTCPUZZLE HUB</p>
+          <h1>矿工状态中心</h1>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="updated-at" class="muted small">尚未更新</span>
+        <button id="refresh-button" class="ghost-button" type="button">刷新</button>
+        <button id="logout-button" class="ghost-button" type="button">退出</button>
+      </div>
+    </header>
+
+    <p id="global-error" class="global-error" role="alert" hidden></p>
+
+    <section class="summary-grid" aria-label="总览">
+      <article class="summary-card">
+        <span class="summary-label">设备总数</span>
+        <strong id="summary-total">0</strong>
+        <span class="summary-note">已上报的 worker</span>
+      </article>
+      <article class="summary-card online-card">
+        <span class="summary-label">在线</span>
+        <strong id="summary-online">0</strong>
+        <span class="summary-note">6 分钟内有心跳</span>
+      </article>
+      <article class="summary-card offline-card">
+        <span class="summary-label">离线</span>
+        <strong id="summary-offline">0</strong>
+        <span class="summary-note">超时或主动退出</span>
+      </article>
+      <article class="summary-card speed-card">
+        <span class="summary-label">总速度</span>
+        <strong id="summary-speed">0 keys/s</strong>
+        <span class="summary-note">在线 worker 合计</span>
+      </article>
+    </section>
+
+    <section class="panel" aria-labelledby="workers-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">WORKERS</p>
+          <h2 id="workers-title">挖矿设备</h2>
+        </div>
+        <span id="workers-count" class="pill">0 台</span>
+      </div>
+      <div id="workers-list" class="workers-grid"></div>
+      <p id="workers-empty" class="empty-state" hidden>还没有设备上报。启动带 Hub 配置的矿机后，这里会出现实时状态。</p>
+    </section>
+
+    <section class="panel" aria-labelledby="keys-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">FOUND KEYS</p>
+          <h2 id="keys-title">已找到的密钥</h2>
+        </div>
+        <span id="keys-count" class="pill">0 个</span>
+      </div>
+      <p class="muted small">这里只保存矿机发来的 RSA 加密密文；离线私钥不会上传。</p>
+      <div id="keys-list" class="keys-list"></div>
+      <p id="keys-empty" class="empty-state" hidden>尚未收到 keyFound 事件。</p>
+    </section>
+
+    <footer class="footer">
+      <span>Telegram 仅主动推送 keyFound；上下线事件只记录在此页面。</span>
+      <span id="telegram-state" class="muted"></span>
+    </footer>
+  </main>
+
+  <noscript>此页面需要启用 JavaScript。</noscript>
+</body>
+</html>

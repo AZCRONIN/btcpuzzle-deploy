@@ -1,0 +1,367 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const state = {
+  refreshTimer: null,
+  loading: false,
+};
+
+function setHidden(element, hidden) {
+  element.hidden = hidden;
+}
+
+function showLogin(message = "") {
+  setHidden(byId("app-view"), true);
+  setHidden(byId("login-view"), false);
+  byId("login-error").textContent = message;
+  byId("password").value = "";
+  window.setTimeout(() => byId("password").focus(), 30);
+}
+
+function showApp() {
+  setHidden(byId("login-view"), true);
+  setHidden(byId("app-view"), false);
+  byId("login-error").textContent = "";
+}
+
+async function request(path, options = {}) {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    cache: "no-store",
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  let body = null;
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    body = await response.json().catch(() => null);
+  }
+  return { response, body };
+}
+
+async function boot() {
+  try {
+    const { response } = await request("/api/me");
+    if (!response.ok) {
+      showLogin();
+      return;
+    }
+    showApp();
+    await refreshDashboard();
+  } catch (_error) {
+    showLogin("无法连接服务器，请稍后再试。");
+  }
+}
+
+async function login(event) {
+  event.preventDefault();
+  const button = byId("login-button");
+  const password = byId("password").value;
+  const errorBox = byId("login-error");
+  errorBox.textContent = "";
+  button.disabled = true;
+  button.textContent = "登录中…";
+  try {
+    const { response, body } = await request("/login", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    });
+    if (!response.ok) {
+      errorBox.textContent = body?.error || "登录失败";
+      return;
+    }
+    showApp();
+    await refreshDashboard();
+  } catch (_error) {
+    errorBox.textContent = "网络错误，请稍后再试。";
+  } finally {
+    button.disabled = false;
+    button.textContent = "登录";
+  }
+}
+
+async function logout() {
+  try {
+    await request("/logout", { method: "POST" });
+  } catch (_error) {
+    // The local view is cleared even if the request fails.
+  }
+  stopRefreshTimer();
+  showLogin();
+}
+
+function stopRefreshTimer() {
+  if (state.refreshTimer !== null) {
+    window.clearInterval(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+}
+
+function startRefreshTimer() {
+  stopRefreshTimer();
+  state.refreshTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible") {
+      refreshDashboard();
+    }
+  }, 30000);
+}
+
+async function refreshDashboard() {
+  if (state.loading || byId("app-view").hidden) {
+    return;
+  }
+  state.loading = true;
+  byId("refresh-button").disabled = true;
+  try {
+    const { response, body } = await request("/api/dashboard");
+    if (response.status === 401) {
+      stopRefreshTimer();
+      showLogin("登录已过期，请重新登录。");
+      return;
+    }
+    if (!response.ok || !body) {
+      throw new Error(body?.error || "刷新失败");
+    }
+    setHidden(byId("global-error"), true);
+    renderDashboard(body);
+  } catch (error) {
+    const box = byId("global-error");
+    box.textContent = error.message || "刷新失败，请稍后再试。";
+    box.hidden = false;
+  } finally {
+    state.loading = false;
+    byId("refresh-button").disabled = false;
+  }
+}
+
+function renderDashboard(data) {
+  byId("summary-total").textContent = String(data.summary.total_workers);
+  byId("summary-online").textContent = String(data.summary.online);
+  byId("summary-offline").textContent = String(data.summary.offline);
+  byId("summary-speed").textContent = data.summary.speed_formatted;
+  byId("updated-at").textContent = `更新于 ${formatClock(data.now)}`;
+  byId("telegram-state").textContent = data.telegram_configured
+    ? "Telegram 通知已启用"
+    : "Telegram 通知未配置";
+
+  renderWorkers(data.workers || []);
+  renderKeys(data.found_keys || []);
+}
+
+function renderWorkers(workers) {
+  const list = byId("workers-list");
+  list.replaceChildren();
+  byId("workers-count").textContent = `${workers.length} 台`;
+  byId("workers-empty").hidden = workers.length > 0;
+  for (const worker of workers) {
+    list.appendChild(buildWorkerCard(worker));
+  }
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function buildWorkerCard(worker) {
+  const card = element("article", "worker-card");
+
+  const head = element("div", "worker-head");
+  const title = element("div", "worker-title");
+  title.appendChild(element("h3", "", `${worker.device_id} / ${worker.worker_name}`));
+  const subParts = [];
+  if (worker.hostname && worker.hostname !== worker.device_id) subParts.push(worker.hostname);
+  if (worker.client_version) subParts.push(`v${worker.client_version}`);
+  if (worker.model) subParts.push(worker.model);
+  title.appendChild(element("p", "worker-subtitle", subParts.join(" · ") || "等待设备元数据"));
+  head.appendChild(title);
+  head.appendChild(element("span", `status-pill ${worker.online ? "online" : "offline"}`,
+    worker.online ? "在线" : "离线"));
+  card.appendChild(head);
+
+  const metrics = element("div", "metrics-grid");
+  metrics.appendChild(metric("实时速度", worker.speed_formatted || "0 keys/s"));
+  metrics.appendChild(metric("Puzzle", worker.puzzle ? `Puzzle ${worker.puzzle}` : "未知"));
+  metrics.appendChild(metric("运行配置", runtimeLabel(worker)));
+  metrics.appendChild(metric(worker.online ? "连续在线" : "最近在线",
+    worker.online ? formatDuration(worker.online_seconds) : timeAgo(worker.last_seen_ago, worker.last_seen)));
+  metrics.appendChild(metric("已扫范围", `${worker.ranges_scanned || 0} 个`));
+  metrics.appendChild(metric("累计在线", formatDuration(worker.total_online_seconds || 0)));
+  card.appendChild(metrics);
+
+  if (worker.range_hex) {
+    card.appendChild(element("p", "range-line mono", `当前 Range：${worker.range_hex}`));
+  }
+
+  if (worker.progress_available) {
+    const block = element("div", "progress-block");
+    const meta = element("div", "progress-meta");
+    const percent = Math.max(0, Math.min(100, Number(worker.progress_percent) || 0));
+    meta.appendChild(element("span", "", `当前范围 ${percent.toFixed(1)}%`));
+    const eta = worker.eta_seconds > 0 ? `ETA ${formatDuration(worker.eta_seconds)}` : "ETA 计算中";
+    meta.appendChild(element("span", "", eta));
+    block.appendChild(meta);
+    const track = element("div", "progress-track");
+    const bar = element("div", "progress-bar");
+    bar.style.width = `${percent}%`;
+    track.appendChild(bar);
+    block.appendChild(track);
+    if (worker.progress_stale) {
+      block.appendChild(element("p", "stale-note", "进度检查点已超过 15 分钟未更新"));
+    }
+    card.appendChild(block);
+  }
+
+  return card;
+}
+
+function metric(label, value) {
+  const box = element("div", "metric");
+  box.appendChild(element("span", "", label));
+  box.appendChild(element("strong", "", value));
+  return box;
+}
+
+function runtimeLabel(worker) {
+  const backend = (worker.backend || "").toUpperCase();
+  if (worker.backend === "cpu") {
+    return worker.cpu_threads > 0 ? `CPU · ${worker.cpu_threads} 线程` : "CPU";
+  }
+  if (worker.device_count > 1) {
+    return `${backend || "GPU"} · ${worker.device_count} 卡`;
+  }
+  return backend || worker.model || "未知";
+}
+
+function renderKeys(keys) {
+  const list = byId("keys-list");
+  list.replaceChildren();
+  byId("keys-count").textContent = `${keys.length} 个`;
+  byId("keys-empty").hidden = keys.length > 0;
+  for (const key of keys) {
+    list.appendChild(buildKeyCard(key));
+  }
+}
+
+function buildKeyCard(key) {
+  const card = element("article", "key-card");
+  const head = element("div", "key-head");
+  const title = element("div");
+  title.appendChild(element("h3", "", `Puzzle ${key.puzzle} · 找到密钥`));
+  title.appendChild(element("p", "worker-subtitle", `${key.device_id} / ${key.worker_name}`));
+  head.appendChild(title);
+  head.appendChild(element("span", "pill", formatDateTime(key.found_at)));
+  card.appendChild(head);
+
+  const meta = element("div", "key-meta");
+  meta.appendChild(element("span", "mono", `Address：${key.address || "未知"}`));
+  meta.appendChild(element("span", "mono", `Range：${key.range_hex || "未知"}`));
+  meta.appendChild(element("span", "", key.tg_sent ? "Telegram 已发送" : "Telegram 待发送"));
+  card.appendChild(meta);
+
+  const details = document.createElement("details");
+  details.appendChild(element("summary", "", "查看 RSA 加密密文"));
+  details.appendChild(element("pre", "ciphertext mono", key.encrypted_key));
+  const copy = element("button", "copy-button", "复制密文");
+  copy.type = "button";
+  copy.addEventListener("click", async () => {
+    const ok = await copyText(key.encrypted_key);
+    copy.textContent = ok ? "已复制" : "复制失败";
+    window.setTimeout(() => {
+      copy.textContent = "复制密文";
+    }, 1800);
+  });
+  details.appendChild(copy);
+  card.appendChild(details);
+  return card;
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_error) {
+    // Fall back to a temporary textarea.
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.className = "mono";
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_error) {
+    ok = false;
+  }
+  textarea.remove();
+  return ok;
+}
+
+function formatClock(unixSeconds) {
+  if (!unixSeconds) return "未知";
+  return new Date(unixSeconds * 1000).toLocaleTimeString("zh-CN", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatDateTime(unixSeconds) {
+  if (!unixSeconds) return "时间未知";
+  return new Date(unixSeconds * 1000).toLocaleString("zh-CN", {
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function timeAgo(seconds, timestamp) {
+  if (!timestamp) return "从未上线";
+  if (seconds === 0) return "刚刚";
+  return `${formatDuration(seconds)}前`;
+}
+
+function formatDuration(totalSeconds) {
+  let seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const days = Math.floor(seconds / 86400);
+  seconds %= 86400;
+  const hours = Math.floor(seconds / 3600);
+  seconds %= 3600;
+  const minutes = Math.floor(seconds / 60);
+  seconds %= 60;
+  const parts = [];
+  if (days) parts.push(`${days}天`);
+  if (hours || days) parts.push(`${hours}小时`);
+  if (minutes || hours || days) parts.push(`${minutes}分`);
+  parts.push(`${seconds}秒`);
+  return parts.join("");
+}
+
+byId("login-form").addEventListener("submit", login);
+byId("logout-button").addEventListener("click", logout);
+byId("refresh-button").addEventListener("click", refreshDashboard);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !byId("app-view").hidden) {
+    refreshDashboard();
+  }
+});
+
+startRefreshTimer();
+boot();

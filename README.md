@@ -20,7 +20,23 @@
 | `install-debian.sh` | Debian/Ubuntu 一键安装器：检测 GPU、写配置、拉最新版、注册并启动 systemd 服务 |
 | `deploy-preset.sh` / `preset/pool.preset.conf.gpg` | 零填写部署：提示输入一次预设密码，解密预置配置后自动安装 |
 | `btcpuzzle-bot.py` / `btcpuzzle-bot.service.example` | 只读 Telegram 状态机器人：查询本机算力、在线状态、任务进度与矿池情况 |
+| `btcpuzzle-reporter.sh` | Hub 模式辅助上报器：只上报线程数、版本和本地 range 进度，不上传令牌或私钥 |
+| `hub/` | VPS 中枢：API/Webhook 中转、设备状态网页、SQLite、强密码登录、Telegram 通知 |
 | `keys/user-public.pem` | 随仓库分发的 RSA 公钥，用于加密找到的私钥（不是私钥） |
+
+## VPS 中枢模式
+
+`hub/` 用于把多个矿机的状态集中到一台 VPS：
+
+- 矿机只连接 `https://status.你的域名`，不再直接访问 `btcpuzzle.info` 或 `api.telegram.org`
+- 网页显示在线状态、速度、线程、worker、Puzzle、进度/ETA
+- Telegram 只主动推送 `keyFound`，并附带 RSA 加密密文
+- `/status`、`/hashrate`、`/online`、`/found` 仍可手动查询
+- 不安装 Docker、Redis、Node 或 Python 服务端
+
+完整部署说明见 [`hub/README.md`](hub/README.md)。
+
+Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{worker}` 占位符，安装器会自动展开。没有配置 Hub 时，`api_url` 默认为官方 `https://btcpuzzle.info/api`，原有部署方式保持兼容。
 
 ## GitHub 公开仓库与一键部署
 

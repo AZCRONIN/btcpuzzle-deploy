@@ -43,3 +43,7 @@ save_key=false
 
 # Optional range filter: none, a hex prefix such as 2D, or start:end
 custom_range=none
+
+# Optional pool API base. Use the official address for direct mining, or a hub
+# relay such as https://status.example.com/r/<relay-token>/d/<device-id>/api
+api_url=https://btcpuzzle.info/api

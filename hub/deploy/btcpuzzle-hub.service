@@ -1,0 +1,27 @@
+[Unit]
+Description=btcpuzzle-hub status, relay and Telegram service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=btcpuzzle
+Group=btcpuzzle
+EnvironmentFile=/etc/btcpuzzle-hub/hub.env
+ExecStart=/opt/btcpuzzle-hub/btcpuzzle-hub
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/btcpuzzle-hub
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

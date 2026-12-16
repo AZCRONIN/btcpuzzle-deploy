@@ -10,6 +10,12 @@ private.pem
 public.pem
 bot.offset
 bot-workers.txt
+hub/*.db
+hub/*.db-*
+hub/*.test
+hub/btcpuzzle-hub
+hub/btcpuzzle-hub-*
+hub/coverage.out
 
 # Runtime state and logs
 logs/
