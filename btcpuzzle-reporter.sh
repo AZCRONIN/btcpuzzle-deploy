@@ -216,6 +216,7 @@ parse_xmr_summary() {
     -H "Authorization: Bearer $token" \
     "http://127.0.0.1:${port}/2/summary" 2>/dev/null)" || return 1
   [[ -n "$body" ]] || return 1
+  body="$(printf '%s' "$body" | tr -d '[:space:]')"
 
   XMR_HASH=0
   XMR_HASH_1M=0
