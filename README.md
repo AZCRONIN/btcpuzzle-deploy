@@ -46,7 +46,7 @@ Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{wo
 https://github.com/AZCRONIN/btcpuzzle-deploy
 ```
 
-仓库只包含部署脚本、systemd 模板、Telegram 状态机器人和 RSA **公钥**；不包含矿工令牌、Telegram Bot Token、`chat_id`、`pool.conf`、`private.pem`、日志或 winner 文件。`.gitignore` 已排除这些本地敏感文件，安装时令牌只写到目标机的 `/opt/btcpuzzle-data/pool.conf`（权限 `600`）。
+仓库只包含部署脚本、systemd 模板、Hub 代码和 RSA **公钥**；不包含任何明文矿工令牌、Telegram Bot Token、`chat_id`、`pool.conf`、`private.pem`、日志或 winner 文件。加密预设里只保存受 GPG 密码保护的密文。`.gitignore` 已排除本地敏感文件，安装时令牌只写到目标机的 `/opt/btcpuzzle-data/pool.conf`（权限 `600`）。
 
 任何 Debian/Ubuntu 目标机不需要 GitHub 账号、SSH key 或 PAT，一条命令即可克隆并安装（同时确保已安装 git）：
 
@@ -72,12 +72,14 @@ cd /tmp/btcpuzzle-deploy
 
 ### 零填写部署（加密预设）
 
-如果不想在每台机器手动填矿工令牌和 Telegram 配置，可以使用仓库里的加密预设 `preset/pool.preset.conf.gpg`。它是用 GPG AES-256 对称加密的预置配置，包含：
+如果不想在每台机器手动填配置，可以使用仓库里的加密预设 `preset/pool.preset.conf.gpg`。它是用 GPG AES-256 对称加密的预置配置，包含：
 
 - 矿工令牌 `user_token`
-- Telegram Bot Token 和 `chat_id`（客户端通知自动启用）
 - RSA 公钥（找到的私钥先加密再通知）
+- Hub 中转和 Webhook 地址 `https://btc.118878.xyz/...`（含 `{device_id}` 占位符）
 - `target_puzzle=71`、`backend=ask`、`worker_name=auto`、`cpu_threads=auto`
+
+矿机端的 `telegram_token` 和 `telegram_chat_id` 为空；Telegram Bot Token 只保存在 VPS Hub，不会分发到矿机。
 
 已安装 git 的目标 Debian 一条命令：
 
@@ -96,11 +98,7 @@ apt-get update -qq && apt-get install -y -qq git && git clone --depth 1 https://
 - 没有真实 GPU：直接使用 CPU，默认使用一半逻辑线程（2 核及以上机器至少 2 线程）；
 - 检测到真实 GPU：按照预设的 `backend=ask` 询问选择 CPU / GPU / Auto；
 - `worker_name=auto`：自动使用本机主机名（只保留字母数字，最多 16 位）；
-- 只有中心节点（8.22）需要加 `--with-bot`，其他 worker 节点不加：
-
-```bash
-git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git /tmp/btcpuzzle-deploy && /tmp/btcpuzzle-deploy/deploy-preset.sh --with-bot
-```
+- Hub 预设**不要加 `--with-bot`**。Telegram 通知由 VPS 上的 Hub 统一处理；矿机只运行官方客户端和 Hub reporter。
 
 部署时可手动覆盖线程数，不需要重新加密预设：
 
@@ -135,7 +133,7 @@ journalctl -u btcpuzzle.service -n 20 --no-pager -o cat
 
 预设密码不保存在仓库中，请保存在密码管理器里；`deploy-preset.sh` 解密后只在 root-only 临时目录短暂生成明文配置，安装完成即删除。如果需要在自动化脚本里免交互，可通过环境变量 `BTCPUZZLE_PRESET_PASSPHRASE` 传入（不建议写进 shell 历史）。
 
-安全说明：加密预设里包含可用的矿工令牌和 Bot Token，公开的只是密文；请使用强密码并妥善保管。任意一台安装过的机器被完全控制都可能泄露这些共享令牌；如发生泄露，请重置令牌并用新密码重新加密预设。
+安全说明：加密预设里包含可用的矿工令牌和 Hub relay token，公开的只是密文；请使用强密码并妥善保管。Telegram Bot Token 只保存在 VPS `/etc/btcpuzzle-hub/hub.env`。任意一台安装过的机器被完全控制都可能泄露预设中的共享令牌；如发生泄露，请重置矿工令牌或用新密码重新加密预设。
 
 安装器会自动：
 
@@ -146,11 +144,7 @@ journalctl -u btcpuzzle.service -n 20 --no-pager -o cat
 5. 下载并校验最新官方 Linux x64 客户端；
 6. 注册、启用并启动 `btcpuzzle.service`。
 
-在同一条命令加 `--with-bot` 可同时安装 Telegram 状态机器人，但**同一个 Bot Token 只应在一台机器上运行机器人**：
-
-```bash
-./install-debian.sh --with-bot
-```
+`--with-bot` 是旧版本机 Bot 模式，仅用于没有 Hub 的独立部署；同一个 Bot Token 在任意时刻只能有一个 `getUpdates` 轮询实例。Hub 部署中不要使用该选项。
 
 已有配置的机器再次运行安装器会保留令牌、Telegram、worker 等设置，只更新脚本和服务；要重新填写配置加 `--reconfigure`。查询 GPU 检测结果但不安装：
 
