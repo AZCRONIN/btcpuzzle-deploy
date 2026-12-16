@@ -70,7 +70,7 @@ xmr_proxy_password=<代理访问密码>
 xmr_threads=auto
 ```
 
-实际预设使用域名 `btc.118878.xyz`。`--threads N` 同时作为 BTC / XMR 默认线程数；也可以用 `--xmr-threads N` 单独指定 XMR 线程数。保持 `xmr_threads=auto` 或网页点击“自动调优”时，会按当前拓扑自动选择：`min(物理核心数, 约 75% 逻辑线程)`，并把线程绑定到对应的 CPU。
+实际预设使用域名 `btc.118878.xyz`。`--threads N` 设置 BTC Puzzle 线程数；XMR 默认 `auto`，也可以用 `--xmr-threads N` 单独固定 XMR 线程数。保持 `xmr_threads=auto` 或网页点击“自动调优”时，会按当前拓扑自动选择：`min(物理核心数, 约 75% 逻辑线程)`，并把线程绑定到对应的 CPU。
 
 VPS 上安装/更新 `xmrig-proxy`（已在 VPS 上执行过一次，之后更新可重复运行）：
 

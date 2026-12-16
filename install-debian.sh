@@ -505,8 +505,6 @@ if [[ -n "$XMR_WALLET" ]]; then
 
   if [[ -n "$XMR_THREADS_OVERRIDE" ]]; then
     XMR_THREADS="$XMR_THREADS_OVERRIDE"
-  elif [[ -n "$THREADS_OVERRIDE" ]]; then
-    XMR_THREADS="$THREADS"
   elif [[ -n "$EXISTING_XMR_THREADS" && "$RECONFIGURE" -eq 0 ]]; then
     XMR_THREADS="$EXISTING_XMR_THREADS"
   elif [[ -n "$XMR_THREADS" && "$XMR_THREADS" != "auto" ]]; then

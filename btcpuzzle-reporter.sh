@@ -404,8 +404,13 @@ update_conf_key() {
 }
 
 write_xmrig_config() {
+  local mode="${1:-}"
   [[ -x "$XMRIG_WRITER" ]] || return 1
-  BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_HOME" "$XMRIG_WRITER"
+  if [[ "$mode" == "--apply-system" ]]; then
+    BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_HOME" "$XMRIG_WRITER" --apply-system
+  else
+    BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_HOME" "$XMRIG_WRITER"
+  fi
 }
 
 wait_for_client() {
@@ -521,7 +526,7 @@ execute_command_body() {
       total_threads="$(nproc 2>/dev/null | tr -cd '0-9' | cut -c1-4)"
       [[ -n "$total_threads" ]] || total_threads="4096"
       if [[ "$mode" == "xmr" && "$value" == "auto" ]]; then
-        if update_conf_key "$XMR_CONF" xmr_threads auto && write_xmrig_config; then
+        if update_conf_key "$XMR_CONF" xmr_threads auto && write_xmrig_config --apply-system; then
           if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
             status="done"
             result="XMRig auto-tuned; miner running"
