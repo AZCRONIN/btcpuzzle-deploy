@@ -6,7 +6,6 @@ set -uo pipefail
 DATA_DIR="${BTCPUZZLE_HOME:-/opt/btcpuzzle-data}"
 CONF="$DATA_DIR/pool.conf"
 INTERVAL="${BTCPUZZLE_HUB_REPORT_INTERVAL:-60}"
-REGISTER_EVERY="${BTCPUZZLE_HUB_REGISTER_EVERY:-5}"
 USER_AGENT="btcpuzzle-reporter/1.0"
 
 log() {
@@ -73,20 +72,23 @@ http_post() {
 }
 
 send_register() {
-  local worker backend threads puzzle version hostname payload
+  local worker backend threads total_threads cpu_model puzzle version hostname payload
   worker="$(sanitize_id "$(conf_value "$CONF" worker_name)")"
   [[ -n "$worker" ]] || worker="$DEVICE_ID"
   backend="$(sanitize_id "$(conf_value "$CONF" backend)")"
   [[ -n "$backend" ]] || backend="unknown"
   threads="$(sanitize_num "$(conf_value "$CONF" cpu_threads)")"
   [[ -n "$threads" ]] || threads="0"
+  total_threads="$(nproc 2>/dev/null | tr -cd '0-9' | cut -c1-4)"
+  [[ -n "$total_threads" ]] || total_threads="0"
+  cpu_model="$(awk -F: '/^[[:space:]]*model name[[:space:]]*:/ { sub(/^[[:space:]]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null | tr -cd 'A-Za-z0-9 ._()+@/-' | cut -c1-120)"
   puzzle="$(sanitize_num "$(conf_value "$CONF" target_puzzle)")"
   [[ -n "$puzzle" ]] || puzzle="71"
   version="$(sanitize_version "$(tr -d '\r\n' < "$DATA_DIR/current-version" 2>/dev/null || true)")"
   hostname="$(sanitize_id "$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "$DEVICE_ID")")"
   [[ -n "$hostname" ]] || hostname="$DEVICE_ID"
-  payload="$(printf '{"device_id":"%s","hostname":"%s","worker_name":"%s","backend":"%s","puzzle":%s,"cpu_threads":%s,"client_version":"%s"}' \
-    "$DEVICE_ID" "$hostname" "$worker" "$backend" "$puzzle" "$threads" "$version")"
+  payload="$(printf '{"device_id":"%s","hostname":"%s","worker_name":"%s","backend":"%s","puzzle":%s,"cpu_threads":%s,"cpu_total_threads":%s,"cpu_model":"%s","client_version":"%s"}' \
+    "$DEVICE_ID" "$hostname" "$worker" "$backend" "$puzzle" "$threads" "$total_threads" "$cpu_model" "$version")"
   if ! http_post "register" "$payload"; then
     log "btcpuzzle-hub: register failed; will retry"
     return 1
@@ -102,6 +104,16 @@ json_string() {
 json_number() {
   local key="$1"
   printf '%s' "$json" | sed -n "s/.*\"${key}\":\([0-9][0-9]*\).*/\1/p" | head -n 1
+}
+
+json_string_in() {
+  local text="$1" key="$2"
+  printf '%s' "$text" | sed -n "s/.*\"${key}\":\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+json_number_in() {
+  local text="$1" key="$2"
+  printf '%s' "$text" | sed -n "s/.*\"${key}\":\([0-9][0-9]*\).*/\1/p" | head -n 1
 }
 
 send_progress() {
@@ -140,6 +152,138 @@ send_progress() {
   return 0
 }
 
+post_command_result() {
+  local id="$1" status="$2" result="$3"
+  local payload
+  payload="$(printf '{"status":"%s","result":"%s"}' "$status" "$result")"
+  curl -fsS \
+    --connect-timeout 5 \
+    --max-time 15 \
+    -A "$USER_AGENT" \
+    -H 'Content-Type: application/json' \
+    --data-binary "$payload" \
+    -o /dev/null \
+    "$AGENT_BASE/commands/$id/result" 2>/dev/null || true
+}
+
+update_threads_conf() {
+  local value="$1" tmp
+  tmp="$(mktemp "$DATA_DIR/.pool.conf.XXXXXX")" || return 1
+  chmod 600 "$tmp" 2>/dev/null || true
+  if ! awk -v n="$value" '
+    BEGIN { done = 0 }
+    /^[[:space:]]*cpu_threads[[:space:]]*=/ {
+      print "cpu_threads=" n
+      done = 1
+      next
+    }
+    { print }
+    END {
+      if (!done) print "cpu_threads=" n
+    }
+  ' "$CONF" > "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  if ! mv -f -- "$tmp" "$CONF"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  chmod 600 "$CONF" 2>/dev/null || true
+  return 0
+}
+
+wait_for_client() {
+  local i
+  if command -v pgrep >/dev/null 2>&1; then
+    for i in $(seq 1 22); do
+      if pgrep -x btcpuzzle >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 2
+    done
+    return 1
+  fi
+  sleep 3
+  systemctl is-active --quiet btcpuzzle.service
+}
+
+execute_command_body() {
+  local body="$1" id action value last_file last last_status last_result status result
+  id="$(json_number_in "$body" id)"
+  action="$(json_string_in "$body" action)"
+  value="$(json_string_in "$body" value)"
+  [[ "$id" =~ ^[0-9]+$ ]] || return 0
+  [[ -n "$action" ]] || return 0
+
+  last_file="$DATA_DIR/hub-agent-last-command"
+  last="$(cat -- "$last_file" 2>/dev/null || true)"
+  if [[ "$last" == "$id|"* ]]; then
+    last_status="${last#*|}"
+    last_status="${last_status%%|*}"
+    last_result="${last#*|*|}"
+    post_command_result "$id" "$last_status" "$last_result"
+    return 0
+  fi
+
+  status="failed"
+  result="unsupported action"
+  case "$action" in
+    set_threads)
+      if [[ "$value" =~ ^[0-9]{1,4}$ ]] && (( 10#$value <= 4096 )); then
+        if update_threads_conf "$((10#$value))"; then
+          if systemctl restart btcpuzzle.service >/dev/null 2>&1; then
+            if wait_for_client; then
+              status="done"
+              result="threads updated; client running"
+            else
+              result="threads updated; client start not confirmed"
+            fi
+          else
+            result="threads updated; restart failed"
+          fi
+        else
+          result="could not update pool.conf"
+        fi
+      else
+        result="invalid thread count"
+      fi
+      ;;
+    restart)
+      if systemctl restart btcpuzzle.service >/dev/null 2>&1; then
+        if wait_for_client; then
+          status="done"
+          result="service restarted; client running"
+        else
+          result="client start not confirmed"
+        fi
+      else
+        result="restart failed"
+      fi
+      ;;
+  esac
+
+  printf '%s|%s|%s\n' "$id" "$status" "$result" > "$last_file" 2>/dev/null || true
+  chmod 600 "$last_file" 2>/dev/null || true
+  post_command_result "$id" "$status" "$result"
+}
+
+poll_commands() {
+  local body
+  if ! body="$(curl -fsS \
+      --connect-timeout 5 \
+      --max-time 30 \
+      -A "$USER_AGENT" \
+      "$AGENT_BASE/commands?wait=20" 2>/dev/null)"; then
+    sleep 10
+    return 0
+  fi
+  [[ -n "$body" ]] || return 0
+  if grep -q '"command":{' <<<"$body"; then
+    execute_command_body "$body"
+  fi
+}
+
 if [[ ! -f "$CONF" ]]; then
   log "btcpuzzle-hub: $CONF not found; reporter disabled"
   exit 0
@@ -150,14 +294,18 @@ if ! read_hub_endpoint; then
 fi
 
 trap 'exit 0' INT TERM
-tick=0
+last_register=-300
+last_progress=-60
 while :; do
   read_hub_endpoint || exit 0
-  if (( tick % REGISTER_EVERY == 0 )); then
+  now="$SECONDS"
+  if (( now - last_register >= 300 )); then
     send_register || true
+    last_register="$now"
   fi
-  send_progress || true
-  tick=$((tick + 1))
-  sleep "$INTERVAL" &
-  wait $! || exit 0
+  if (( now - last_progress >= INTERVAL )); then
+    send_progress || true
+    last_progress="$now"
+  fi
+  poll_commands
 done

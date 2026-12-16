@@ -8,24 +8,30 @@ import (
 )
 
 type Device struct {
-	DeviceID   string `json:"device_id"`
-	Hostname   string `json:"hostname"`
-	Backend    string `json:"backend"`
-	CPUThreads int    `json:"cpu_threads"`
-	ClientVer  string `json:"client_version"`
-	Puzzle     int    `json:"puzzle"`
-	LastSeen   int64  `json:"-"`
-	UpdatedAt  int64  `json:"-"`
+	DeviceID        string `json:"device_id"`
+	Hostname        string `json:"hostname"`
+	DisplayName     string `json:"display_name"`
+	Backend         string `json:"backend"`
+	CPUThreads      int    `json:"cpu_threads"`
+	CPUTotalThreads int    `json:"cpu_total_threads"`
+	CPUModel        string `json:"cpu_model"`
+	ClientVer       string `json:"client_version"`
+	Puzzle          int    `json:"puzzle"`
+	LastSeen        int64  `json:"-"`
+	UpdatedAt       int64  `json:"-"`
 }
 
 type Worker struct {
 	ID                string  `json:"id"`
 	DeviceID          string  `json:"device_id"`
 	Hostname          string  `json:"hostname"`
+	DisplayName       string  `json:"display_name"`
 	WorkerName        string  `json:"worker_name"`
 	Puzzle            int     `json:"puzzle"`
 	Backend           string  `json:"backend"`
 	CPUThreads        int     `json:"cpu_threads"`
+	CPUTotalThreads   int     `json:"cpu_total_threads"`
+	CPUModel          string  `json:"cpu_model"`
 	ClientVersion     string  `json:"client_version"`
 	Model             string  `json:"model"`
 	DeviceCount       int     `json:"device_count"`
@@ -74,18 +80,21 @@ type Dashboard struct {
 	Summary             DashboardSummary `json:"summary"`
 	Workers             []Worker         `json:"workers"`
 	FoundKeys           []FoundKey       `json:"found_keys"`
+	RecentCommands      []CommandRecord  `json:"recent_commands"`
 	TelegramConfigured  bool             `json:"telegram_configured"`
 	DashboardUpdatedAt  int64            `json:"dashboard_updated_at"`
 }
 
 type RegisterRequest struct {
-	DeviceID      string `json:"device_id"`
-	Hostname      string `json:"hostname"`
-	WorkerName    string `json:"worker_name"`
-	Backend       string `json:"backend"`
-	Puzzle        int    `json:"puzzle"`
-	CPUThreads    int    `json:"cpu_threads"`
-	ClientVersion string `json:"client_version"`
+	DeviceID        string `json:"device_id"`
+	Hostname        string `json:"hostname"`
+	WorkerName      string `json:"worker_name"`
+	Backend         string `json:"backend"`
+	Puzzle          int    `json:"puzzle"`
+	CPUThreads      int    `json:"cpu_threads"`
+	CPUTotalThreads int    `json:"cpu_total_threads"`
+	CPUModel        string `json:"cpu_model"`
+	ClientVersion   string `json:"client_version"`
 }
 
 type ProgressRequest struct {
@@ -97,6 +106,18 @@ type ProgressRequest struct {
 	WorkloadEnd   string `json:"workload_end"`
 	Done          string `json:"done"`
 	SavedAt       int64  `json:"saved_at"`
+}
+
+type CommandRecord struct {
+	ID          int64  `json:"id"`
+	DeviceID    string `json:"device_id"`
+	Action      string `json:"action"`
+	Value       string `json:"value"`
+	Status      string `json:"status"`
+	Result      string `json:"result"`
+	CreatedAt   int64  `json:"created_at"`
+	DeliveredAt int64  `json:"delivered_at"`
+	CompletedAt int64  `json:"completed_at"`
 }
 
 func unixNow() int64 {

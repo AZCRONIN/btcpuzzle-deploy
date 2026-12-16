@@ -63,8 +63,11 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS devices (
 			device_id TEXT PRIMARY KEY,
 			hostname TEXT NOT NULL DEFAULT '',
+			display_name TEXT NOT NULL DEFAULT '',
 			backend TEXT NOT NULL DEFAULT '',
 			cpu_threads INTEGER NOT NULL DEFAULT 0,
+			cpu_total_threads INTEGER NOT NULL DEFAULT 0,
+			cpu_model TEXT NOT NULL DEFAULT '',
 			client_version TEXT NOT NULL DEFAULT '',
 			puzzle INTEGER NOT NULL DEFAULT 0,
 			registered_at INTEGER NOT NULL DEFAULT 0,
@@ -118,13 +121,71 @@ func (s *Store) migrate(ctx context.Context) error {
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS commands (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			device_id TEXT NOT NULL,
+			action TEXT NOT NULL,
+			value TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			result TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			delivered_at INTEGER NOT NULL DEFAULT 0,
+			completed_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_commands_device_status ON commands(device_id, status, id)`,
 	}
 	for i, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate database statement %d: %w", i+1, err)
 		}
 	}
+	for _, column := range []struct {
+		name string
+		ddl  string
+	}{
+		{"display_name", `ALTER TABLE devices ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`},
+		{"cpu_total_threads", `ALTER TABLE devices ADD COLUMN cpu_total_threads INTEGER NOT NULL DEFAULT 0`},
+		{"cpu_model", `ALTER TABLE devices ADD COLUMN cpu_model TEXT NOT NULL DEFAULT ''`},
+	} {
+		if err := s.ensureColumn(ctx, "devices", column.name, column.ddl); err != nil {
+			return err
+		}
+	}
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM ingest_events WHERE created_at < ?`, time.Now().AddDate(0, 0, -30).Unix())
+	return nil
+}
+
+func (s *Store) ensureColumn(ctx context.Context, table, column, alterSQL string) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, alterSQL); err != nil {
+		return fmt.Errorf("add %s.%s: %w", table, column, err)
+	}
 	return nil
 }
 
@@ -137,24 +198,31 @@ func (s *Store) upsertDevice(ctx context.Context, req RegisterRequest, now int64
 	hostname := sanitizeDeviceID(req.Hostname, deviceID)
 	backend := truncateString(req.Backend, 32)
 	version := truncateString(req.ClientVersion, 64)
+	cpuModel := truncateString(req.CPUModel, 200)
 	if req.CPUThreads < 0 || req.CPUThreads > 4096 {
 		req.CPUThreads = 0
+	}
+	if req.CPUTotalThreads < 0 || req.CPUTotalThreads > 4096 {
+		req.CPUTotalThreads = 0
 	}
 	if req.Puzzle < 0 || req.Puzzle > 1000000 {
 		req.Puzzle = 0
 	}
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO devices(device_id, hostname, backend, cpu_threads, client_version, puzzle, registered_at, updated_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO devices(device_id, hostname, backend, cpu_threads, cpu_total_threads, cpu_model,
+                    client_version, puzzle, registered_at, updated_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id) DO UPDATE SET
     hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE devices.hostname END,
     backend = CASE WHEN excluded.backend != '' THEN excluded.backend ELSE devices.backend END,
-    cpu_threads = CASE WHEN excluded.cpu_threads > 0 THEN excluded.cpu_threads ELSE devices.cpu_threads END,
+    cpu_threads = excluded.cpu_threads,
+    cpu_total_threads = CASE WHEN excluded.cpu_total_threads > 0 THEN excluded.cpu_total_threads ELSE devices.cpu_total_threads END,
+    cpu_model = CASE WHEN excluded.cpu_model != '' THEN excluded.cpu_model ELSE devices.cpu_model END,
     client_version = CASE WHEN excluded.client_version != '' THEN excluded.client_version ELSE devices.client_version END,
     puzzle = CASE WHEN excluded.puzzle > 0 THEN excluded.puzzle ELSE devices.puzzle END,
     registered_at = excluded.registered_at,
     updated_at = excluded.updated_at`,
-		deviceID, hostname, backend, req.CPUThreads, version, req.Puzzle, now, now)
+		deviceID, hostname, backend, req.CPUThreads, req.CPUTotalThreads, cpuModel, version, req.Puzzle, now, now)
 	return err
 }
 
@@ -521,8 +589,9 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 func (s *Store) dashboard(ctx context.Context, telegramConfigured bool) (Dashboard, error) {
 	now := unixNow()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT w.id, w.device_id, COALESCE(d.hostname, ''), w.worker_name, w.puzzle,
-       COALESCE(d.backend, ''), COALESCE(d.cpu_threads, 0), COALESCE(d.client_version, ''),
+SELECT w.id, w.device_id, COALESCE(d.hostname, ''), COALESCE(d.display_name, ''), w.worker_name, w.puzzle,
+       COALESCE(d.backend, ''), COALESCE(d.cpu_threads, 0), COALESCE(d.cpu_total_threads, 0),
+       COALESCE(d.cpu_model, ''), COALESCE(d.client_version, ''),
        w.model, w.device_count, w.speed, w.range_hex, w.last_seen, w.online_since,
        w.explicit_offline, w.ranges_scanned, w.online_seconds_total,
        w.progress_hex, w.progress_done, w.progress_total, w.progress_saved_at, w.updated_at
@@ -541,8 +610,8 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 		var onlineSince int64
 		var storedOnlineTotal int64
 		if err := rows.Scan(
-			&w.ID, &w.DeviceID, &w.Hostname, &w.WorkerName, &w.Puzzle,
-			&w.Backend, &w.CPUThreads, &w.ClientVersion,
+			&w.ID, &w.DeviceID, &w.Hostname, &w.DisplayName, &w.WorkerName, &w.Puzzle,
+			&w.Backend, &w.CPUThreads, &w.CPUTotalThreads, &w.CPUModel, &w.ClientVersion,
 			&w.Model, &w.DeviceCount, &w.Speed, &w.RangeHex, &w.LastSeen, &onlineSince,
 			&explicitOffline, &w.RangesScanned, &storedOnlineTotal,
 			&progressHex, &w.ProgressDone, &w.ProgressTotal, &w.ProgressSavedAt, &w.UpdatedAt,
@@ -622,6 +691,10 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 	if err != nil {
 		return Dashboard{}, err
 	}
+	recentCommands, err := s.listRecentCommands(ctx, 30)
+	if err != nil {
+		return Dashboard{}, err
+	}
 
 	return Dashboard{
 		Now:                 now,
@@ -629,6 +702,7 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 		Summary:             summary,
 		Workers:             workers,
 		FoundKeys:           foundKeys,
+		RecentCommands:      recentCommands,
 		TelegramConfigured:  telegramConfigured,
 		DashboardUpdatedAt:  now,
 	}, nil
@@ -665,4 +739,186 @@ func (s *Store) workerCounts(ctx context.Context) (online int, offline int, err 
 		return 0, 0, err
 	}
 	return d.Summary.Online, d.Summary.Offline, nil
+}
+
+type deviceCommandMeta struct {
+	Exists          bool
+	CPUThreads      int
+	CPUTotalThreads int
+	Backend         string
+}
+
+func (s *Store) deviceCommandMeta(ctx context.Context, deviceID string) (deviceCommandMeta, error) {
+	var meta deviceCommandMeta
+	var threads, total int
+	var backend sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+SELECT cpu_threads, cpu_total_threads, backend FROM devices WHERE device_id = ?`, deviceID).
+		Scan(&threads, &total, &backend)
+	if errors.Is(err, sql.ErrNoRows) {
+		return meta, nil
+	}
+	if err != nil {
+		return meta, err
+	}
+	meta.Exists = true
+	meta.CPUThreads = threads
+	meta.CPUTotalThreads = total
+	meta.Backend = backend.String
+	return meta, nil
+}
+
+func (s *Store) setDisplayName(ctx context.Context, deviceID, displayName string, now int64) error {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE devices SET display_name = ?, updated_at = ? WHERE device_id = ?`, displayName, now, deviceID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) pendingCommandCount(ctx context.Context, deviceID string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM commands WHERE device_id = ? AND status IN ('pending', 'delivered')`, deviceID).Scan(&count)
+	return count, err
+}
+
+func (s *Store) enqueueCommand(ctx context.Context, deviceID, action, value string, now int64) (CommandRecord, error) {
+	res, err := s.db.ExecContext(ctx, `
+INSERT INTO commands(device_id, action, value, status, created_at)
+VALUES(?, ?, ?, 'pending', ?)`, deviceID, action, value, now)
+	if err != nil {
+		return CommandRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return CommandRecord{}, err
+	}
+	return CommandRecord{
+		ID:        id,
+		DeviceID:  deviceID,
+		Action:    action,
+		Value:     value,
+		Status:    "pending",
+		CreatedAt: now,
+	}, nil
+}
+
+func (s *Store) recordImmediateCommand(ctx context.Context, deviceID, action, value, result string, now int64) (CommandRecord, error) {
+	res, err := s.db.ExecContext(ctx, `
+INSERT INTO commands(device_id, action, value, status, result, created_at, completed_at)
+VALUES(?, ?, ?, 'done', ?, ?, ?)`, deviceID, action, value, result, now, now)
+	if err != nil {
+		return CommandRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return CommandRecord{}, err
+	}
+	return CommandRecord{
+		ID:          id,
+		DeviceID:    deviceID,
+		Action:      action,
+		Value:       value,
+		Status:      "done",
+		Result:      result,
+		CreatedAt:   now,
+		CompletedAt: now,
+	}, nil
+}
+
+func (s *Store) claimNextCommand(ctx context.Context, deviceID string, now int64) (*CommandRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+UPDATE commands SET status = 'pending', delivered_at = 0
+WHERE device_id = ? AND status = 'delivered' AND delivered_at > 0 AND delivered_at < ?`,
+		deviceID, now-120)
+	if err != nil {
+		return nil, err
+	}
+	var command CommandRecord
+	err = tx.QueryRowContext(ctx, `
+SELECT id, device_id, action, value, status, result, created_at, delivered_at, completed_at
+FROM commands WHERE device_id = ? AND status = 'pending' ORDER BY id ASC LIMIT 1`, deviceID).
+		Scan(&command.ID, &command.DeviceID, &command.Action, &command.Value, &command.Status,
+			&command.Result, &command.CreatedAt, &command.DeliveredAt, &command.CompletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE commands SET status = 'delivered', delivered_at = ? WHERE id = ?`, now, command.ID); err != nil {
+		return nil, err
+	}
+	command.Status = "delivered"
+	command.DeliveredAt = now
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &command, nil
+}
+
+func (s *Store) completeCommand(ctx context.Context, deviceID string, id int64, status, result string, now int64) (bool, error) {
+	var currentStatus string
+	err := s.db.QueryRowContext(ctx, `
+SELECT status FROM commands WHERE id = ? AND device_id = ?`, id, deviceID).Scan(&currentStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if currentStatus == "done" || currentStatus == "failed" {
+		return true, nil
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE commands SET status = ?, result = ?, completed_at = ?
+WHERE id = ? AND device_id = ? AND status IN ('pending', 'delivered')`,
+		status, result, now, id, deviceID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *Store) listRecentCommands(ctx context.Context, limit int) ([]CommandRecord, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, device_id, action, value, status, result, created_at, delivered_at, completed_at
+FROM commands ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	commands := make([]CommandRecord, 0)
+	for rows.Next() {
+		var command CommandRecord
+		if err := rows.Scan(&command.ID, &command.DeviceID, &command.Action, &command.Value,
+			&command.Status, &command.Result, &command.CreatedAt, &command.DeliveredAt,
+			&command.CompletedAt); err != nil {
+			return nil, err
+		}
+		commands = append(commands, command)
+	}
+	return commands, rows.Err()
 }

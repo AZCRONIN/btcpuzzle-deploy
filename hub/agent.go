@@ -1,45 +1,74 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
-func parseAgentPath(requestPath string) (token, deviceID, action string, ok bool) {
+func parseAgentRoute(requestPath string) (token, deviceID string, rest []string, ok bool) {
 	if !strings.HasPrefix(requestPath, "/agent/") {
-		return "", "", "", false
+		return "", "", nil, false
 	}
 	parts := strings.Split(strings.TrimPrefix(requestPath, "/agent/"), "/")
 	if len(parts) < 2 || parts[0] == "" {
-		return "", "", "", false
+		return "", "", nil, false
 	}
 	token = parts[0]
-	switch {
-	case len(parts) == 2:
-		return token, "", parts[1], true
-	case len(parts) == 4 && parts[1] == "d" && parts[2] != "":
-		return token, parts[2], parts[3], true
-	default:
-		return "", "", "", false
+	idx := 1
+	if parts[1] == "d" {
+		if len(parts) < 4 || parts[2] == "" {
+			return "", "", nil, false
+		}
+		deviceID = parts[2]
+		idx = 3
 	}
+	if idx >= len(parts) || parts[idx] == "" {
+		return "", "", nil, false
+	}
+	return token, deviceID, parts[idx:], true
 }
 
 func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	token, deviceID, action, ok := parseAgentPath(r.URL.Path)
+	token, deviceID, rest, ok := parseAgentRoute(r.URL.Path)
 	if !ok || !validRelayToken(token, s.cfg.RelayToken) {
 		http.NotFound(w, r)
 		return
 	}
-	if action != "register" && action != "progress" {
+	action := rest[0]
+	switch action {
+	case "commands":
+		if len(rest) == 1 {
+			s.handleAgentCommands(w, r, deviceID)
+			return
+		}
+		if len(rest) == 3 && rest[2] == "result" {
+			commandID, err := strconv.ParseInt(rest[1], 10, 64)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			s.handleAgentCommandResult(w, r, deviceID, commandID)
+			return
+		}
 		http.NotFound(w, r)
+		return
+	case "register", "progress":
+		if len(rest) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
@@ -58,7 +87,7 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request, pathDeviceID string, body []byte) {
 	var req RegisterRequest
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
@@ -82,12 +111,16 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request, pat
 	req.DeviceID = deviceID
 	req.Hostname = sanitizeDeviceID(req.Hostname, deviceID)
 	req.Backend = truncateString(strings.ToLower(req.Backend), 32)
+	req.CPUModel = truncateString(req.CPUModel, 200)
 	req.ClientVersion = truncateString(req.ClientVersion, 64)
 	if req.Puzzle < 0 || req.Puzzle > 1_000_000 {
 		req.Puzzle = 0
 	}
 	if req.CPUThreads < 0 || req.CPUThreads > 4096 {
 		req.CPUThreads = 0
+	}
+	if req.CPUTotalThreads < 0 || req.CPUTotalThreads > 4096 {
+		req.CPUTotalThreads = 0
 	}
 	if err := s.store.upsertDevice(r.Context(), req, unixNow()); err != nil {
 		s.logger.Printf("device registration failed: %v", err)
@@ -99,7 +132,7 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request, pat
 
 func (s *Server) handleAgentProgress(w http.ResponseWriter, r *http.Request, pathDeviceID string, body []byte) {
 	var req ProgressRequest
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})

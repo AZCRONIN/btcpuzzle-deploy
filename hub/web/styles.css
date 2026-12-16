@@ -121,6 +121,7 @@ h1 {
 }
 
 .login-form {
+  margin-top: 1.5rem;
   display: grid;
   gap: 0.75rem;
 }
@@ -361,6 +362,33 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.worker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+}
+
+.card-button {
+  padding: 0.42rem 0.62rem;
+  color: #dbe4f5;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.card-button:hover:not(:disabled) {
+  border-color: rgba(247, 147, 26, 0.45);
+  background: var(--orange-soft);
+}
+
+.card-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
 .status-pill {
   flex: 0 0 auto;
   display: inline-flex;
@@ -504,6 +532,155 @@ h1 {
 .key-card details {
   border-top: 1px solid rgba(247, 147, 26, 0.18);
   padding-top: 0.6rem;
+}
+
+.terminal-panel {
+  overflow: hidden;
+}
+
+.terminal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0.8rem 0 0.6rem;
+}
+
+.terminal-toolbar label {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.terminal-toolbar select {
+  min-width: min(100%, 300px);
+  padding: 0.5rem 0.7rem;
+  color: var(--text);
+  background: #0a1020;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline: none;
+}
+
+.terminal-toolbar select:focus {
+  border-color: var(--orange);
+}
+
+.terminal-output {
+  min-height: 170px;
+  max-height: 330px;
+  overflow-y: auto;
+  padding: 0.85rem;
+  color: #c8f7d4;
+  background: #050914;
+  border: 1px solid rgba(74, 222, 128, 0.18);
+  border-radius: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 0.8rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.terminal-line {
+  margin-bottom: 0.45rem;
+}
+
+.terminal-line.command {
+  color: #ffd28e;
+}
+
+.terminal-line.error {
+  color: #fda4af;
+}
+
+.terminal-line.muted {
+  color: #7f8ea9;
+}
+
+.terminal-form {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.6rem;
+}
+
+.terminal-prompt {
+  color: var(--green);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 800;
+}
+
+.terminal-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.68rem 0.78rem;
+  color: var(--text);
+  background: #0a1020;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+}
+
+.terminal-form input:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+
+.primary-button.compact {
+  margin-top: 0;
+  padding: 0.68rem 0.9rem;
+}
+
+.terminal-help {
+  margin: 0.55rem 0 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.terminal-help code {
+  color: #dbe4f5;
+}
+
+.command-history {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.85rem;
+}
+
+.command-history:empty {
+  display: none;
+}
+
+.command-history-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.55rem;
+  align-items: center;
+  padding: 0.48rem 0.58rem;
+  color: #cbd5e1;
+  background: rgba(8, 12, 23, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+  border-radius: 9px;
+  font-size: 0.75rem;
+}
+
+.command-status {
+  font-weight: 800;
+}
+
+.command-status.done {
+  color: var(--green);
+}
+
+.command-status.failed {
+  color: var(--red);
+}
+
+.command-status.pending,
+.command-status.delivered {
+  color: #fbbf24;
 }
 
 .key-card summary {

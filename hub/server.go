@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -16,6 +17,8 @@ type Server struct {
 	telegram       *TelegramService
 	loginLimiter   *loginLimiter
 	passwordGate   chan struct{}
+	waitersMu      sync.Mutex
+	deviceWaiters  map[string][]chan struct{}
 }
 
 func newServer(cfg Config, store *Store) *Server {
@@ -46,6 +49,7 @@ func newServer(cfg Config, store *Store) *Server {
 		telegram:       newTelegramService(cfg, store, upstreamClient, logger),
 		loginLimiter:   newLoginLimiter(),
 		passwordGate:   make(chan struct{}, 4),
+		deviceWaiters:  make(map[string][]chan struct{}),
 	}
 }
 
@@ -60,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/api/me", s.handleMe)
 	mux.HandleFunc("/api/dashboard", s.handleDashboard)
+	mux.HandleFunc("/api/commands", s.handleCommands)
 	mux.HandleFunc("/r/", s.handleRelay)
 	mux.HandleFunc("/hook/", s.handleWebhook)
 	mux.HandleFunc("/agent/", s.handleAgent)
@@ -71,6 +76,38 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) notifyDeviceWaiters(deviceID string) {
+	s.waitersMu.Lock()
+	waiters := s.deviceWaiters[deviceID]
+	delete(s.deviceWaiters, deviceID)
+	s.waitersMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
+func (s *Server) registerDeviceWaiter(deviceID string) (chan struct{}, func()) {
+	ch := make(chan struct{})
+	s.waitersMu.Lock()
+	s.deviceWaiters[deviceID] = append(s.deviceWaiters[deviceID], ch)
+	s.waitersMu.Unlock()
+	cancel := func() {
+		s.waitersMu.Lock()
+		defer s.waitersMu.Unlock()
+		list := s.deviceWaiters[deviceID]
+		for i, waiter := range list {
+			if waiter == ch {
+				s.deviceWaiters[deviceID] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(s.deviceWaiters[deviceID]) == 0 {
+			delete(s.deviceWaiters, deviceID)
+		}
+	}
+	return ch, cancel
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {

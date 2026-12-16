@@ -385,7 +385,8 @@ func TestAgentRegisterProgressAndDashboard(t *testing.T) {
 func TestLoginRateLimitAndStaticAssets(t *testing.T) {
 	env := newTestEnv(t, false)
 	root := env.doJSON(t, http.MethodGet, "/", nil, nil)
-	if root.Code != http.StatusOK || !strings.Contains(root.Body.String(), "BTC Puzzle 矿工中心") {
+	if root.Code != http.StatusOK || !strings.Contains(root.Body.String(), "Puzzle 中心") ||
+		strings.Contains(root.Body.String(), "输入管理密码查看设备在线状态") {
 		t.Fatalf("index response status=%d", root.Code)
 	}
 	js := env.doJSON(t, http.MethodGet, "/app.js", nil, nil)
@@ -463,4 +464,133 @@ func TestLoadConfig(t *testing.T) {
 	if _, err := loadConfig(); err == nil {
 		t.Fatal("short relay token should be rejected")
 	}
+}
+
+func TestCommandQueueRenameAndAgentLifecycle(t *testing.T) {
+	env := newTestEnv(t, false)
+	regPath := "/agent/" + env.cfg.RelayToken + "/d/rig1/register"
+	rec := env.doJSON(t, http.MethodPost, regPath, map[string]any{
+		"hostname":          "rig1",
+		"worker_name":       "rig1",
+		"backend":           "cpu",
+		"puzzle":            71,
+		"cpu_threads":       8,
+		"cpu_total_threads": 16,
+		"cpu_model":         "Test CPU 16-core",
+		"client_version":    "2.0.2",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := env.store.touchWorkerStarted(t.Context(), "rig1", "rig1", 71, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	cookie := env.login(t)
+
+	postCommand := func(deviceID, action string, value any, withMarker bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/commands", bytes.NewReader(mustJSON(t, map[string]any{
+			"device_id": deviceID,
+			"action":    action,
+			"value":     value,
+		})))
+		req.Header.Set("Content-Type", "application/json")
+		if withMarker {
+			req.Header.Set("X-Requested-With", "btcpuzzle-hub")
+		}
+		req.AddCookie(cookie)
+		out := httptest.NewRecorder()
+		env.handler.ServeHTTP(out, req)
+		return out
+	}
+
+	if out := postCommand("rig1", "rename", "工作机A", false); out.Code != http.StatusForbidden {
+		t.Fatalf("missing request marker status=%d, want 403", out.Code)
+	}
+	renameRec := postCommand("rig1", "rename", "工作机A", true)
+	if renameRec.Code != http.StatusOK {
+		t.Fatalf("rename status=%d body=%s", renameRec.Code, renameRec.Body.String())
+	}
+
+	threadsRec := postCommand("rig1", "set_threads", "6", true)
+	if threadsRec.Code != http.StatusOK {
+		t.Fatalf("set_threads status=%d body=%s", threadsRec.Code, threadsRec.Body.String())
+	}
+	var queued struct {
+		Command CommandRecord `json:"command"`
+	}
+	if err := json.Unmarshal(threadsRec.Body.Bytes(), &queued); err != nil || queued.Command.ID <= 0 {
+		t.Fatalf("unexpected queued command: %s", threadsRec.Body.String())
+	}
+
+	agentRec := env.doJSON(t, http.MethodGet,
+		"/agent/"+env.cfg.RelayToken+"/d/rig1/commands?wait=0", nil, nil)
+	if agentRec.Code != http.StatusOK || !strings.Contains(agentRec.Body.String(), `"action":"set_threads"`) {
+		t.Fatalf("agent command poll = %d %s", agentRec.Code, agentRec.Body.String())
+	}
+	emptyRec := env.doJSON(t, http.MethodGet,
+		"/agent/"+env.cfg.RelayToken+"/d/rig1/commands?wait=0", nil, nil)
+	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"command":null`) {
+		t.Fatalf("delivered command repeated: %d %s", emptyRec.Code, emptyRec.Body.String())
+	}
+
+	resultPath := fmt.Sprintf("/agent/%s/d/rig1/commands/%d/result", env.cfg.RelayToken, queued.Command.ID)
+	resultRec := env.doJSON(t, http.MethodPost, resultPath, map[string]any{
+		"status": "done",
+		"result": "threads updated; service restarted",
+	}, nil)
+	if resultRec.Code != http.StatusOK {
+		t.Fatalf("command result status=%d body=%s", resultRec.Code, resultRec.Body.String())
+	}
+
+	if out := postCommand("rig1", "set_threads", "99", true); out.Code != http.StatusBadRequest {
+		t.Fatalf("too many threads status=%d, want 400", out.Code)
+	}
+
+	dashRec := env.doJSON(t, http.MethodGet, "/api/dashboard", nil, cookie)
+	var dash Dashboard
+	if err := json.Unmarshal(dashRec.Body.Bytes(), &dash); err != nil {
+		t.Fatal(err)
+	}
+	if len(dash.Workers) != 1 {
+		t.Fatalf("workers = %+v", dash.Workers)
+	}
+	worker := dash.Workers[0]
+	if worker.DisplayName != "工作机A" || worker.CPUTotalThreads != 16 || worker.CPUModel != "Test CPU 16-core" {
+		t.Fatalf("updated device metadata missing: %+v", worker)
+	}
+	if len(dash.RecentCommands) < 2 || dash.RecentCommands[0].Status != "done" {
+		t.Fatalf("recent commands = %+v", dash.RecentCommands)
+	}
+
+	// A pending long-poll is woken immediately when a command is queued.
+	longPollReq := httptest.NewRequest(http.MethodGet,
+		"/agent/"+env.cfg.RelayToken+"/d/rig1/commands?wait=5", nil)
+	longPollRec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		env.handler.ServeHTTP(longPollRec, longPollReq)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	restartRec := postCommand("rig1", "restart", "", true)
+	if restartRec.Code != http.StatusOK {
+		t.Fatalf("restart enqueue status=%d body=%s", restartRec.Code, restartRec.Body.String())
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("long-poll command was not woken")
+	}
+	if !strings.Contains(longPollRec.Body.String(), `"action":"restart"`) {
+		t.Fatalf("long-poll body = %s", longPollRec.Body.String())
+	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
