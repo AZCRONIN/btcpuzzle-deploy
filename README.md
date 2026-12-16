@@ -47,6 +47,8 @@ Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{wo
 
 每个矿机在任意时刻只运行一个矿工：`btcpuzzle.service` 或 `xmrig.service`，不会并行抢 CPU。切换由网页通过 HTTP 长轮询命令下发，矿机仍然不需要开放任何入站端口。
 
+新安装设备只要加密预设中配置了 XMR，首次启动默认使用 XMR；BTC 客户端仍会安装但保持 disabled，方便以后需要时从网页切换。已安装设备已有的 `miner-mode` 会保留，不会因为重新运行安装器或更新 Agent 而被切走。
+
 ```text
 矿机 XMRig ── TLS 8443 ──> VPS xmrig-proxy ── TLS 9000 ──> pool.supportxmr.com:9000
 ```
@@ -156,6 +158,7 @@ apt-get update -qq && apt-get install -y -qq git && git clone --depth 1 https://
 - 没有真实 GPU：直接使用 CPU，默认使用一半逻辑线程（2 核及以上机器至少 2 线程）；
 - 检测到真实 GPU：按照预设的 `backend=ask` 询问选择 CPU / GPU / Auto；
 - `worker_name=auto`：自动使用本机主机名（只保留字母数字，最多 16 位）；
+- 新机器首次安装时，只要 XMR 已配置并安装成功，默认启动 `xmrig.service`（XMR），`btcpuzzle.service` 保持禁用；已有 `miner-mode` 的机器不会被重新安装改变当前矿工；
 - Hub 预设**不要加 `--with-bot`**。Telegram 通知由 VPS 上的 Hub 统一处理；矿机只运行官方客户端和 Hub reporter。
 
 部署时可手动覆盖线程数，不需要重新加密预设：
@@ -200,7 +203,7 @@ journalctl -u btcpuzzle.service -n 20 --no-pager -o cat
 3. 询问矿工令牌、worker 名、Puzzle、CPU 线程、Telegram 等配置；
 4. 写入 `/opt/btcpuzzle-data/pool.conf`（权限 600）；
 5. 下载并校验最新官方 Linux x64 客户端；
-6. 注册、启用并启动 `btcpuzzle.service`。
+6. 注册 BTC 和 XMR 服务；未配置 XMR 时启动 `btcpuzzle.service`，已配置 XMR 的新机器默认启动 `xmrig.service`，另一项保持禁用，之后可在网页切换。
 
 `--with-bot` 是旧版本机 Bot 模式，仅用于没有 Hub 的独立部署；同一个 Bot Token 在任意时刻只能有一个 `getUpdates` 轮询实例。Hub 部署中不要使用该选项。
 

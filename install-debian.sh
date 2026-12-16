@@ -23,7 +23,8 @@ One-click Debian/Ubuntu installer for btcpuzzle v2:
   - detects GPU adapters and asks whether to use CPU or GPU (interactive mode)
   - writes /opt/btcpuzzle-data/pool.conf with mode 600
   - downloads and verifies the latest official Linux x64 release
-  - installs and enables /etc/systemd/system/btcpuzzle.service
+  - installs both miner services; when XMR is configured, fresh installs
+    activate xmrig.service by default, otherwise btcpuzzle.service
 
 Options:
   --with-bot       Also install/enable btcpuzzle-bot.service (Telegram status bot).
@@ -695,12 +696,25 @@ chmod 644 "$xmrig_service_file"
 
 systemctl daemon-reload
 
+# Fresh installs with XMR configured start on XMR. A saved mode from an
+# existing install always wins, so re-running the installer never switches
+# a running device between BTC and XMR.
 CURRENT_MODE="btcpuzzle"
+if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
+  CURRENT_MODE="xmr"
+fi
 if [[ -f "$DATA_DIR/miner-mode" ]]; then
   saved_mode="$(tr -d '[:space:]' < "$DATA_DIR/miner-mode" 2>/dev/null || true)"
-  if [[ "${saved_mode,,}" == "xmr" && "$XMR_CONFIGURED" -eq 1 ]]; then
-    CURRENT_MODE="xmr"
-  fi
+  case "${saved_mode,,}" in
+    xmr)
+      if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
+        CURRENT_MODE="xmr"
+      fi
+      ;;
+    btcpuzzle|btc|puzzle)
+      CURRENT_MODE="btcpuzzle"
+      ;;
+  esac
 fi
 tmp_mode="$(mktemp "$DATA_DIR/.miner-mode.XXXXXX")"
 printf '%s\n' "$CURRENT_MODE" > "$tmp_mode"
