@@ -47,3 +47,13 @@ custom_range=none
 # Optional pool API base. Use the official address for direct mining, or a hub
 # relay such as https://status.example.com/r/<relay-token>/d/<device-id>/api
 api_url=https://btcpuzzle.info/api
+
+# Optional XMRig support. Wallet and proxy password belong here (mode 600),
+# never in the web UI or Git. XMRig connects to the VPS proxy over TLS.
+xmr_wallet=
+xmr_proxy_host=
+xmr_proxy_port=8443
+xmr_proxy_password=
+xmr_threads=auto
+xmr_api_port=18080
+xmr_api_token=

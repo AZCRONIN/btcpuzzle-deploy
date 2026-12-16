@@ -589,6 +589,127 @@ func TestCommandQueueRenameAndAgentLifecycle(t *testing.T) {
 	}
 }
 
+func TestXMRMetricsSwitchAndTelegramStatus(t *testing.T) {
+	env := newTestEnv(t, true)
+	regPath := "/agent/" + env.cfg.RelayToken + "/d/rig-xmr/register"
+	rec := env.doJSON(t, http.MethodPost, regPath, map[string]any{
+		"hostname":          "rig-xmr",
+		"worker_name":       "rig-xmr",
+		"backend":           "cpu",
+		"miner_mode":        "btcpuzzle",
+		"xmr_available":     true,
+		"puzzle":            71,
+		"cpu_threads":       8,
+		"cpu_total_threads": 16,
+		"cpu_model":         "Test XMR CPU",
+		"client_version":    "6.27.0",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	metricsPath := "/agent/" + env.cfg.RelayToken + "/d/rig-xmr/metrics"
+	rec = env.doJSON(t, http.MethodPost, metricsPath, map[string]any{
+		"worker_name":             "rig-xmr",
+		"backend":                 "cpu",
+		"miner_mode":              "xmr",
+		"xmr_available":           true,
+		"service_active":          true,
+		"puzzle":                  71,
+		"cpu_threads":             8,
+		"xmr_hashrate":            6000.0,
+		"xmr_hashrate_1m":         5900.0,
+		"xmr_hashrate_15m":        5800.0,
+		"xmr_shares_good":         3,
+		"xmr_shares_total":        4,
+		"xmr_uptime":              120,
+		"xmr_hugepages_allocated": 8,
+		"xmr_hugepages_total":     8,
+		"xmr_connected":           true,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	cookie := env.login(t)
+	dashRec := env.doJSON(t, http.MethodGet, "/api/dashboard", nil, cookie)
+	var dash Dashboard
+	if err := json.Unmarshal(dashRec.Body.Bytes(), &dash); err != nil {
+		t.Fatal(err)
+	}
+	if len(dash.Workers) != 1 {
+		t.Fatalf("workers = %+v", dash.Workers)
+	}
+	w := dash.Workers[0]
+	if w.MinerMode != "xmr" || !w.Online || !w.XMRConnected || w.XMRHashrate != 6000 {
+		t.Fatalf("unexpected XMR worker: %+v", w)
+	}
+	if w.XMRHashrateText != "6 kH/s" || w.XMRSharesGood != 3 || w.XMRSharesTotal != 4 {
+		t.Fatalf("unexpected XMR metrics: %+v", w)
+	}
+	if dash.Summary.TotalXMRHash != 6000 || dash.Summary.TotalSpeed != 0 ||
+		dash.Summary.XMRHashText != "6 kH/s" {
+		t.Fatalf("unexpected XMR summary: %+v", dash.Summary)
+	}
+
+	postSwitch := func(deviceID, target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/commands", bytes.NewReader(mustJSON(t, map[string]any{
+			"device_id": deviceID,
+			"action":    "switch_miner",
+			"value":     target,
+		})))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "btcpuzzle-hub")
+		req.AddCookie(cookie)
+		out := httptest.NewRecorder()
+		env.handler.ServeHTTP(out, req)
+		return out
+	}
+	if out := postSwitch("rig-xmr", "xmr"); out.Code != http.StatusOK {
+		t.Fatalf("switch_miner status=%d body=%s", out.Code, out.Body.String())
+	}
+
+	if rec := env.doJSON(t, http.MethodPost,
+		"/agent/"+env.cfg.RelayToken+"/d/rig-no-xmr/register",
+		map[string]any{
+			"hostname": "rig-no-xmr", "worker_name": "rig-no-xmr",
+			"backend": "cpu", "miner_mode": "btcpuzzle", "xmr_available": false,
+			"cpu_threads": 2, "cpu_total_threads": 4,
+		}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("register no-xmr status=%d", rec.Code)
+	}
+	if out := postSwitch("rig-no-xmr", "xmr"); out.Code != http.StatusConflict {
+		t.Fatalf("switch without XMRig status=%d, want 409", out.Code)
+	}
+
+	srv := newServer(env.cfg, env.store)
+	reply, _ := srv.telegram.handleCommand(t.Context(), "/hashrate")
+	if !strings.Contains(reply, "XMR：6 kH/s") || !strings.Contains(reply, "rig-xmr：6 kH/s") {
+		t.Fatalf("telegram XMR hashrate reply = %q", reply)
+	}
+
+	// A live agent with a dead miner process must be reported offline, not online at 0 H/s.
+	rec = env.doJSON(t, http.MethodPost, metricsPath, map[string]any{
+		"worker_name": "rig-xmr", "backend": "cpu", "miner_mode": "xmr",
+		"xmr_available": true, "service_active": false, "puzzle": 71, "cpu_threads": 8,
+		"xmr_hashrate": 0, "xmr_hashrate_1m": 0, "xmr_hashrate_15m": 0,
+		"xmr_shares_good": 0, "xmr_shares_total": 0, "xmr_uptime": 0,
+		"xmr_hugepages_allocated": 0, "xmr_hugepages_total": 0, "xmr_connected": false,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("offline metrics status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	dashRec = env.doJSON(t, http.MethodGet, "/api/dashboard", nil, cookie)
+	if err := json.Unmarshal(dashRec.Body.Bytes(), &dash); err != nil {
+		t.Fatal(err)
+	}
+	for _, worker := range dash.Workers {
+		if worker.DeviceID == "rig-xmr" && (worker.Online || worker.XMRConnected) {
+			t.Fatalf("dead xmrig reported online: %+v", worker)
+		}
+	}
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)

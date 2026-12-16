@@ -146,6 +146,7 @@ function renderDashboard(data) {
   byId("summary-online").textContent = String(data.summary.online);
   byId("summary-offline").textContent = String(data.summary.offline);
   byId("summary-speed").textContent = data.summary.speed_formatted;
+  byId("summary-xmr-speed").textContent = data.summary.xmr_hashrate_formatted || "0 H/s";
   byId("updated-at").textContent = `更新于 ${formatClock(data.now)}`;
   byId("telegram-state").textContent = data.telegram_configured
     ? "Telegram 通知已启用"
@@ -174,6 +175,7 @@ function element(tag, className, text) {
 
 function buildWorkerCard(worker) {
   const card = element("article", "worker-card");
+  const isXmr = worker.miner_mode === "xmr";
 
   const head = element("div", "worker-head");
   const title = element("div", "worker-title");
@@ -188,25 +190,40 @@ function buildWorkerCard(worker) {
   if (worker.client_version) subParts.push(`v${worker.client_version}`);
   title.appendChild(element("p", "worker-subtitle", subParts.join(" · ") || "等待设备元数据"));
   head.appendChild(title);
-  head.appendChild(element("span", `status-pill ${worker.online ? "online" : "offline"}`,
+  const badges = element("div", "worker-badges");
+  badges.appendChild(element("span", `mode-pill ${isXmr ? "xmr" : "btc"}`, isXmr ? "XMR" : "BTC"));
+  badges.appendChild(element("span", `status-pill ${worker.online ? "online" : "offline"}`,
     worker.online ? "在线" : "离线"));
+  head.appendChild(badges);
   card.appendChild(head);
 
   const metrics = element("div", "metrics-grid");
-  metrics.appendChild(metric("实时速度", worker.speed_formatted || "0 keys/s"));
-  metrics.appendChild(metric("Puzzle", worker.puzzle ? `Puzzle ${worker.puzzle}` : "未知"));
-  metrics.appendChild(metric("运行配置", runtimeLabel(worker)));
-  metrics.appendChild(metric(worker.online ? "连续在线" : "最近在线",
-    worker.online ? formatDuration(worker.online_seconds) : timeAgo(worker.last_seen_ago, worker.last_seen)));
-  metrics.appendChild(metric("已扫范围", `${worker.ranges_scanned || 0} 个`));
-  metrics.appendChild(metric("累计在线", formatDuration(worker.total_online_seconds || 0)));
+  if (isXmr) {
+    metrics.appendChild(metric("实时算力", worker.xmr_hashrate_formatted || "0 H/s"));
+    metrics.appendChild(metric("Shares", `${worker.xmr_shares_good || 0} / ${worker.xmr_shares_total || 0}`));
+    metrics.appendChild(metric("运行配置", runtimeLabel(worker)));
+    metrics.appendChild(metric("矿池连接", worker.xmr_connected ? "SupportXMR · 已连接" : "SupportXMR · 未连接"));
+    metrics.appendChild(metric(worker.online ? "连续在线" : "最近在线",
+      worker.online ? formatDuration(worker.online_seconds) : timeAgo(worker.last_seen_ago, worker.last_seen)));
+    metrics.appendChild(metric("HugePages", hugePagesText(worker)));
+    metrics.appendChild(metric("矿工", "Monero · rx/0"));
+    metrics.appendChild(metric("累计在线", formatDuration(worker.total_online_seconds || 0)));
+  } else {
+    metrics.appendChild(metric("实时速度", worker.speed_formatted || "0 keys/s"));
+    metrics.appendChild(metric("Puzzle", worker.puzzle ? `Puzzle ${worker.puzzle}` : "未知"));
+    metrics.appendChild(metric("运行配置", runtimeLabel(worker)));
+    metrics.appendChild(metric(worker.online ? "连续在线" : "最近在线",
+      worker.online ? formatDuration(worker.online_seconds) : timeAgo(worker.last_seen_ago, worker.last_seen)));
+    metrics.appendChild(metric("已扫范围", `${worker.ranges_scanned || 0} 个`));
+    metrics.appendChild(metric("累计在线", formatDuration(worker.total_online_seconds || 0)));
+  }
   card.appendChild(metrics);
 
-  if (worker.range_hex) {
+  if (!isXmr && worker.range_hex) {
     card.appendChild(element("p", "range-line mono", `当前 Range：${worker.range_hex}`));
   }
 
-  if (worker.progress_available) {
+  if (!isXmr && worker.progress_available) {
     const block = element("div", "progress-block");
     const meta = element("div", "progress-meta");
     const percent = Math.max(0, Math.min(100, Number(worker.progress_percent) || 0));
@@ -231,14 +248,24 @@ function buildWorkerCard(worker) {
   renameButton.addEventListener("click", () => openRenameDialog(worker));
   actions.appendChild(renameButton);
 
+  const switchButton = element("button", "card-button",
+    isXmr ? "切到 BTC Puzzle" : "切到 XMR");
+  switchButton.type = "button";
+  switchButton.disabled = !isXmr && !worker.xmr_available;
+  if (switchButton.disabled) {
+    switchButton.title = "该设备尚未安装 XMRig，请先在设备上运行新版安装器";
+  }
+  switchButton.addEventListener("click", () => confirmSwitchMiner(worker, isXmr ? "btcpuzzle" : "xmr"));
+  actions.appendChild(switchButton);
+
   const threadsButton = element("button", "card-button", "改线程");
   threadsButton.type = "button";
-  threadsButton.disabled = worker.backend !== "cpu";
-  if (worker.backend !== "cpu") threadsButton.title = "仅 CPU 后端可调整挖矿线程";
+  threadsButton.disabled = !isXmr && worker.backend !== "cpu";
+  if (threadsButton.disabled) threadsButton.title = "仅 CPU 后端可调整挖矿线程";
   threadsButton.addEventListener("click", () => openThreadsDialog(worker));
   actions.appendChild(threadsButton);
 
-  const restartButton = element("button", "card-button", "重启挖矿");
+  const restartButton = element("button", "card-button", isXmr ? "重启 XMR" : "重启 BTC");
   restartButton.type = "button";
   restartButton.addEventListener("click", () => confirmRestartWorker(worker));
   actions.appendChild(restartButton);
@@ -256,6 +283,13 @@ function metric(label, value) {
 
 function runtimeLabel(worker) {
   const backend = (worker.backend || "").toUpperCase();
+  if (worker.miner_mode === "xmr") {
+    if (worker.cpu_total_threads > 0) {
+      const current = worker.cpu_threads === 0 ? `全部/${worker.cpu_total_threads}` : `${worker.cpu_threads}/${worker.cpu_total_threads}`;
+      return `XMR · CPU · ${current} 线程`;
+    }
+    return worker.cpu_threads > 0 ? `XMR · CPU · ${worker.cpu_threads} 线程` : "XMR · CPU · 全部线程";
+  }
   if (worker.backend === "cpu") {
     if (worker.cpu_total_threads > 0) {
       const current = worker.cpu_threads === 0 ? `全部/${worker.cpu_total_threads}` : `${worker.cpu_threads}/${worker.cpu_total_threads}`;
@@ -267,6 +301,13 @@ function runtimeLabel(worker) {
     return `${backend || "GPU"} · ${worker.device_count} 卡`;
   }
   return backend || worker.model || "未知";
+}
+
+function hugePagesText(worker) {
+  const allocated = Number(worker.xmr_hugepages_allocated) || 0;
+  const total = Number(worker.xmr_hugepages_total) || 0;
+  if (total <= 0) return "未分配";
+  return `${allocated} / ${total}`;
 }
 
 function workerDisplayName(worker) {
@@ -289,7 +330,8 @@ async function openThreadsDialog(worker) {
   const total = Number(worker.cpu_total_threads) || 0;
   const current = String(worker.cpu_threads ?? 0);
   const hint = total > 0 ? `0 = 全部线程，当前逻辑线程总数 ${total}` : "0 = 全部逻辑线程";
-  const value = window.prompt(`CPU 挖矿线程数（${hint}）`, current);
+  const minerName = worker.miner_mode === "xmr" ? "XMRig" : "btcpuzzle";
+  const value = window.prompt(`${minerName} CPU 挖矿线程数（${hint}）`, current);
   if (value === null) return;
   const parsed = Number(value.trim());
   if (!Number.isInteger(parsed) || parsed < 0 || parsed > 4096 || (total > 0 && parsed > total)) {
@@ -299,9 +341,24 @@ async function openThreadsDialog(worker) {
   await sendDeviceCommand(worker.device_id, "set_threads", String(parsed));
 }
 
+async function confirmSwitchMiner(worker, target) {
+  const name = workerDisplayName(worker);
+  const targetLabel = target === "xmr" ? "XMR（Monero）" : "BTC Puzzle 71";
+  const detail = target === "xmr"
+    ? "当前 BTC Puzzle 进程会停止，进度已保存，之后可切回继续。"
+    : "当前 XMRig 进程会停止，BTC Puzzle 会从上次保存的 range 继续。";
+  if (!window.confirm(`确认把 ${name} 切换到 ${targetLabel}？\n${detail}`)) {
+    return;
+  }
+  await sendDeviceCommand(worker.device_id, "switch_miner", target);
+}
+
 async function confirmRestartWorker(worker) {
   const name = workerDisplayName(worker);
-  if (!window.confirm(`确认重启 ${name} 的 btcpuzzle.service？\n当前 range 会保存并在重启后继续。`)) {
+  const isXmr = worker.miner_mode === "xmr";
+  const service = isXmr ? "xmrig.service" : "btcpuzzle.service";
+  const detail = isXmr ? "XMRig 会自动重连中转矿池。" : "当前 range 会保存并在重启后继续。";
+  if (!window.confirm(`确认重启 ${name} 的 ${service}？\n${detail}`)) {
     return;
   }
   await sendDeviceCommand(worker.device_id, "restart", "");
@@ -334,6 +391,8 @@ async function sendDeviceCommand(deviceID, action, value = "") {
     const command = body?.command;
     if (action === "rename") {
       showToast(`显示名称已改为「${value}」`);
+    } else if (action === "switch_miner") {
+      showToast(`命令 #${command?.id ?? "?"} 已下发，正在切换到 ${value === "xmr" ? "XMR" : "BTC Puzzle"}…`);
     } else if (command?.status === "done") {
       showToast(`命令 #${command.id} 已完成：${command.result || "ok"}`);
     } else {

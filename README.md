@@ -16,6 +16,8 @@
 |---|---|
 | `pool.conf.example` | 官方 v2 配置模板，包含令牌、CPU、Telegram、Webhook、RSA 加密等字段 |
 | `btcpuzzle-launcher.sh` | Debian / Ubuntu 一条命令启动器，自动拉取并校验最新版 Linux x64 包 |
+| `xmrig-launcher.sh` | XMRig 自动更新启动器：拉取官方最新 Linux static x64、校验 SHA-256、按版本缓存 |
+| `xmrig-config.sh` | 从 root-only `pool.conf` 生成 `/opt/xmrig/config.json`（钱包、代理密码不离开本机） |
 | `btcpuzzle.service.example` | Debian systemd 服务模板（需要手动安装才会注册为服务） |
 | `install-debian.sh` | Debian/Ubuntu 一键安装器：检测 GPU、写配置、拉最新版、注册并启动 systemd 服务 |
 | `deploy-preset.sh` / `preset/pool.preset.conf.gpg` | 零填写部署：提示输入一次预设密码，解密预置配置后自动安装 |
@@ -30,6 +32,7 @@
 
 - 矿机只连接 `https://status.你的域名`，不再直接访问 `btcpuzzle.info` 或 `api.telegram.org`
 - 网页显示在线状态、速度、线程、worker、Puzzle、进度/ETA
+- 支持在 BTC Puzzle 71 与 XMR（Monero）之间互斥切换，网页可改线程、重启、重命名
 - Telegram 只主动推送 `keyFound`，并附带 RSA 加密密文
 - `/status`、`/hashrate`、`/online`、`/found` 仍可手动查询
 - 不安装 Docker、Redis、Node 或 Python 服务端
@@ -37,6 +40,45 @@
 完整部署说明见 [`hub/README.md`](hub/README.md)。
 
 Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{worker}` 占位符，安装器会自动展开。没有配置 Hub 时，`api_url` 默认为官方 `https://btcpuzzle.info/api`，原有部署方式保持兼容。
+
+## XMR（Monero）支持
+
+每个矿机在任意时刻只运行一个矿工：`btcpuzzle.service` 或 `xmrig.service`，不会并行抢 CPU。切换由网页通过 HTTP 长轮询命令下发，矿机仍然不需要开放任何入站端口。
+
+```text
+矿机 XMRig ── TLS 8443 ──> VPS xmrig-proxy ── TLS 9000 ──> pool.supportxmr.com:9000
+```
+
+- XMRig 不直连 SupportXMR，也不直连 `btcpuzzle.info`；它只连接 `https://btc.118878.xyz` 上的 Hub 和 `btc.118878.xyz:8443` 的 XMRig Proxy。
+- 8443 是 `xmrig-proxy` 直接监听的独立原生 TLS 端口，**不需要配置 1Panel/OpenResty 反向代理**；443 继续只给 Puzzle 中心使用。
+- 钱包地址、代理访问密码、XMR 线程数都在 root-only `pool.conf` / 加密预设里，网页不能修改钱包和矿池地址。
+- 网页可切换 `BTC Puzzle` / `XMR`、修改当前矿工线程数、重启当前矿工、重命名设备。
+- 网页约每 5 秒通过 HTTP 上报 XMR 算力、shares、HugePages、连接状态；不使用 WebSocket。
+- Telegram 不主动通知 XMR payout / 上下线；仅 `keyFound` 主动推送，`/status`、`/hashrate`、`/online` 可手动查看 XMR 状态。
+
+XMR 的加密预设字段：
+
+```ini
+xmr_wallet=<Monero 钱包地址>
+xmr_proxy_host=btc.118878.xyz
+xmr_proxy_port=8443
+xmr_proxy_password=<代理访问密码>
+xmr_threads=auto
+```
+
+实际预设使用域名 `btc.118878.xyz`。`--threads N` 同时作为 BTC / XMR 默认线程数；也可以用 `--xmr-threads N` 单独指定 XMR 线程数。
+
+VPS 上安装/更新 `xmrig-proxy`（已在 VPS 上执行过一次，之后更新可重复运行）：
+
+```bash
+cd /tmp/btcpuzzle-deploy/hub/deploy
+./install-xmrig-proxy.sh \
+  --wallet 86eGDk6xW6Rbgq8qdcqoREh69BN5ZiHFFfgKx6P5Qor8RLVNWREbQw9TTUMZxu33cQE1CjqLe6oo5Qob5zZBs3JYCimiT2B \
+  --domain btc.118878.xyz \
+  --port 8443
+```
+
+脚本会校验官方 SHA-256，写入 `/etc/xmrig-proxy/config.json`（权限 600），注册 `xmrig-proxy.service`，并监听证书文件变化自动重启。打开 VPS 防火墙/云安全组的 TCP 8443 即可；无需改 OpenResty 配置。
 
 ## GitHub 公开仓库与一键部署
 

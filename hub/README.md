@@ -17,6 +17,7 @@ Hub 只把 `keyFound` 主动发送到 Telegram，其他事件仅更新网页状�
 - 设备在线/离线状态和连续在线时长
 - RSA 加密后的密钥密文保存、网页显示和 Telegram 推送
 - 网页设备卡片操作：显示名称重命名、CPU 线程数调整、重启挖矿服务
+- BTC Puzzle 71 与 XMR（Monero）互斥切换；网页分别显示 keys/s 或 H/s、shares、HugePages、矿池连接状态
 - HTTP 命令队列：矿机长轮询领取白名单操作，不需要开放任何入站端口
 - 强密码登录、签名 Cookie、登录失败限流
 - 单二进制、内嵌网页、SQLite，无需 Node/Python/Docker/Redis/PostgreSQL
@@ -34,7 +35,12 @@ Hub 只把 `keyFound` 主动发送到 Telegram，其他事件仅更新网页状�
 
 Telegram
   └─ Hub 主动发送 keyFound；Bot 手动查询 /status /hashrate /online /found
+
+XMR 矿机
+  └─ XMRig ── TLS 8443 ──> VPS xmrig-proxy ── TLS 9000 ──> pool.supportxmr.com
 ```
+
+`xmrig-proxy` 监听独立的原始 TLS 端口（默认 8443），不经过 443/OpenResty，也不需要 1Panel 反向代理规则。Hub 只通过矿机 agent 上报的 HTTP metrics 展示 XMR 状态，不主动发送 XMR payout 通知。
 
 ## 构建与测试
 
@@ -131,9 +137,13 @@ Hub 模式下安装器会自动启用 `btcpuzzle-reporter.service`。reporter �
 - 改线程：修改 CPU 挖矿线程数，`0` 表示全部逻辑线程
 - 重启挖矿：重启 `btcpuzzle.service`
 
-线程数和重启命令会记入 SQLite 命令队列。矿机 reporter 使用 HTTP 长轮询
+- 切换矿工：在 `btcpuzzle.service` 与 `xmrig.service` 之间互斥切换
+- 线程数：修改当前矿工线程数；BTC 改 `cpu_threads`，XMR 改 `xmr_threads` 并重建 XMRig 配置
+- 重启挖矿：重启当前矿工服务
+
+命令会记入 SQLite 命令队列。矿机 reporter 使用 HTTP 长轮询
 `GET /agent/<token>/d/<device>/commands?wait=20` 主动拉取命令；网页下发后通常数秒内执行。
-执行结果通过 `POST /agent/.../commands/<id>/result` 回报，最近指令可在网页终端下方查看。
+执行结果通过 `POST /agent/.../commands/<id>/result` 回报，并保存在 SQLite 的 `commands` 记录中。
 
 网页端 `/api/commands` 需要有效登录 Cookie 和 `X-Requested-With: btcpuzzle-hub` 请求标记。
 线程数会按 reporter 上报的 `nproc` 逻辑线程总数校验，不能超过设备核心数。
@@ -168,7 +178,35 @@ printf '%s\n' '你的强密码' | btcpuzzle-hub hash-password
 - `/found`、`/keys`：最近找到的密钥与密文
 - `/help`、`/start`：帮助
 
-Bot 只响应 `HUB_TELEGRAM_CHAT_ID` 指定的 chat。上线、下线、扫完范围不会推送 Telegram。
+Bot 只响应 `HUB_TELEGRAM_CHAT_ID` 指定的 chat。上线、下线、扫完范围和 XMR payout 都不会主动推送 Telegram；XMR 算力只在手动查询和网页显示。
+
+## XMR 代理部署
+
+在 VPS 上运行：
+
+```bash
+cd /tmp/btcpuzzle-deploy/hub/deploy
+sudo ./install-xmrig-proxy.sh \
+  --wallet <Monero 钱包地址> \
+  --domain btc.118878.xyz \
+  --port 8443
+```
+
+脚本会下载并校验官方 `xmrig-proxy` 静态包，生成 `/etc/xmrig-proxy/proxy.env` 和 `config.json`（权限 600），注册 `xmrig-proxy.service`；证书文件变化时由 systemd path 自动重启。
+
+矿机的 `pool.conf` 中保存：
+
+```ini
+xmr_wallet=<Monero 钱包>
+xmr_proxy_host=btc.118878.xyz
+xmr_proxy_port=8443
+xmr_proxy_password=<代理访问密码>
+xmr_threads=8
+xmr_api_port=18080
+xmr_api_token=<每台矿机随机本地令牌>
+```
+
+这些字段只存在于 root-only 配置和 GPG 加密预设中，不能从网页修改。
 
 ## 数据与备份
 

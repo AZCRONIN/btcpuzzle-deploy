@@ -136,6 +136,17 @@ func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+	case "switch_miner":
+		value = normalizeMinerMode(value)
+		if value == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "矿工类型只能是 xmr 或 btcpuzzle"})
+			return
+		}
+		if value == "xmr" && !meta.XMRAvailable {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "该设备尚未安装 XMRig，请先在设备上重新运行安装器"})
+			return
+		}
+
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported action"})
 		return

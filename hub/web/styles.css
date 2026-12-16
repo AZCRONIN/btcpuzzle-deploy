@@ -227,7 +227,7 @@ h1 {
 
 .summary-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.9rem;
   margin-bottom: 1rem;
 }
@@ -266,6 +266,10 @@ h1 {
 
 .summary-card.speed-card::after {
   background: rgba(96, 165, 250, 0.13);
+}
+
+.summary-card.xmr-card::after {
+  background: rgba(255, 102, 0, 0.16);
 }
 
 .summary-label {
@@ -353,6 +357,37 @@ h1 {
   margin: 0 0 0.15rem;
   overflow-wrap: anywhere;
   font-size: 1.04rem;
+}
+
+.worker-badges {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+}
+
+.mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.52rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.mode-pill.btc {
+  color: #f8c56b;
+  background: rgba(247, 147, 26, 0.14);
+  border-color: rgba(247, 147, 26, 0.3);
+}
+
+.mode-pill.xmr {
+  color: #ffad66;
+  background: rgba(255, 102, 0, 0.16);
+  border-color: rgba(255, 102, 0, 0.34);
 }
 
 .worker-subtitle {

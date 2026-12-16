@@ -12,6 +12,8 @@ type Device struct {
 	Hostname        string `json:"hostname"`
 	DisplayName     string `json:"display_name"`
 	Backend         string `json:"backend"`
+	MinerMode       string `json:"miner_mode"`
+	XMRAvailable    bool   `json:"xmr_available"`
 	CPUThreads      int    `json:"cpu_threads"`
 	CPUTotalThreads int    `json:"cpu_total_threads"`
 	CPUModel        string `json:"cpu_model"`
@@ -29,6 +31,8 @@ type Worker struct {
 	WorkerName        string  `json:"worker_name"`
 	Puzzle            int     `json:"puzzle"`
 	Backend           string  `json:"backend"`
+	MinerMode         string  `json:"miner_mode"`
+	XMRAvailable      bool    `json:"xmr_available"`
 	CPUThreads        int     `json:"cpu_threads"`
 	CPUTotalThreads   int     `json:"cpu_total_threads"`
 	CPUModel          string  `json:"cpu_model"`
@@ -37,6 +41,16 @@ type Worker struct {
 	DeviceCount       int     `json:"device_count"`
 	Speed             float64 `json:"speed"`
 	SpeedFormatted    string  `json:"speed_formatted"`
+	XMRHashrate       float64 `json:"xmr_hashrate"`
+	XMRHashrateText   string  `json:"xmr_hashrate_formatted"`
+	XMRHashrate1m     float64 `json:"xmr_hashrate_1m"`
+	XMRHashrate15m    float64 `json:"xmr_hashrate_15m"`
+	XMRSharesGood     int64   `json:"xmr_shares_good"`
+	XMRSharesTotal    int64   `json:"xmr_shares_total"`
+	XMRUptime         int64   `json:"xmr_uptime"`
+	XMRHugePagesAlloc int64   `json:"xmr_hugepages_allocated"`
+	XMRHugePagesTotal int64   `json:"xmr_hugepages_total"`
+	XMRConnected      bool    `json:"xmr_connected"`
 	RangeHex          string  `json:"range_hex"`
 	Online            bool    `json:"online"`
 	OnlineSeconds     int64   `json:"online_seconds"`
@@ -72,6 +86,8 @@ type DashboardSummary struct {
 	Offline      int     `json:"offline"`
 	TotalSpeed   float64 `json:"total_speed"`
 	SpeedText    string  `json:"speed_formatted"`
+	TotalXMRHash float64 `json:"total_xmr_hashrate"`
+	XMRHashText  string  `json:"xmr_hashrate_formatted"`
 }
 
 type Dashboard struct {
@@ -90,11 +106,33 @@ type RegisterRequest struct {
 	Hostname        string `json:"hostname"`
 	WorkerName      string `json:"worker_name"`
 	Backend         string `json:"backend"`
+	MinerMode       string `json:"miner_mode"`
+	XMRAvailable    bool   `json:"xmr_available"`
 	Puzzle          int    `json:"puzzle"`
 	CPUThreads      int    `json:"cpu_threads"`
 	CPUTotalThreads int    `json:"cpu_total_threads"`
 	CPUModel        string `json:"cpu_model"`
 	ClientVersion   string `json:"client_version"`
+}
+
+type MetricsRequest struct {
+	DeviceID          string  `json:"device_id"`
+	WorkerName        string  `json:"worker_name"`
+	Backend           string  `json:"backend"`
+	MinerMode         string  `json:"miner_mode"`
+	XMRAvailable      bool    `json:"xmr_available"`
+	ServiceActive     bool    `json:"service_active"`
+	Puzzle            int     `json:"puzzle"`
+	CPUThreads        int     `json:"cpu_threads"`
+	XMRHashrate       float64 `json:"xmr_hashrate"`
+	XMRHashrate1m     float64 `json:"xmr_hashrate_1m"`
+	XMRHashrate15m    float64 `json:"xmr_hashrate_15m"`
+	XMRSharesGood     int64   `json:"xmr_shares_good"`
+	XMRSharesTotal    int64   `json:"xmr_shares_total"`
+	XMRUptime         int64   `json:"xmr_uptime"`
+	XMRHugePagesAlloc int64   `json:"xmr_hugepages_allocated"`
+	XMRHugePagesTotal int64   `json:"xmr_hugepages_total"`
+	XMRConnected      bool    `json:"xmr_connected"`
 }
 
 type ProgressRequest struct {
@@ -175,6 +213,35 @@ func formatSpeed(keysPerSecond float64) string {
 		decimals = 1
 	}
 	return formatFixed(value, decimals) + " " + units[idx]
+}
+
+func formatHashrate(hashesPerSecond float64) string {
+	if hashesPerSecond <= 0 || hashesPerSecond != hashesPerSecond {
+		return "0 H/s"
+	}
+	units := []string{"H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s"}
+	value := hashesPerSecond
+	idx := 0
+	for value >= 1000 && idx < len(units)-1 {
+		value /= 1000
+		idx++
+	}
+	decimals := 2
+	if value >= 100 {
+		decimals = 1
+	}
+	return formatFixed(value, decimals) + " " + units[idx]
+}
+
+func normalizeMinerMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "btcpuzzle", "btc", "puzzle":
+		return "btcpuzzle"
+	case "xmr", "monero":
+		return "xmr"
+	default:
+		return ""
+	}
 }
 
 func formatFixed(value float64, decimals int) string {

@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Reports static device metadata and local range checkpoint progress to a
-# btcpuzzle-hub instance. It never sends proof keys or the miner UserToken.
+# Hub agent for btcpuzzle and XMRig.
+# Uploads only device metadata, local miner status and range checkpoints.
 set -uo pipefail
 
 DATA_DIR="${BTCPUZZLE_HOME:-/opt/btcpuzzle-data}"
 CONF="$DATA_DIR/pool.conf"
-INTERVAL="${BTCPUZZLE_HUB_REPORT_INTERVAL:-60}"
-USER_AGENT="btcpuzzle-reporter/1.0"
+XMRIG_HOME="${XMRIG_HOME:-/opt/xmrig}"
+XMRIG_CONFIG="${XMRIG_CONFIG:-$XMRIG_HOME/config.json}"
+XMRIG_WRITER="${XMRIG_WRITER:-$XMRIG_HOME/config-writer.sh}"
+MODE_FILE="$DATA_DIR/miner-mode"
+PROGRESS_INTERVAL="${BTCPUZZLE_HUB_PROGRESS_INTERVAL:-60}"
+METRICS_INTERVAL="${BTCPUZZLE_HUB_METRICS_INTERVAL:-5}"
+COMMAND_WAIT="${BTCPUZZLE_HUB_COMMAND_WAIT:-5}"
+USER_AGENT="btcpuzzle-reporter/2.0"
+force_refresh=0
 
 log() {
   printf '%s\n' "$*" >&2
@@ -28,8 +35,21 @@ sanitize_num() {
   printf '%s' "$1" | tr -cd '0-9' | cut -c1-8
 }
 
+sanitize_uint() {
+  printf '%s' "$1" | tr -cd '0-9' | cut -c1-18
+}
+
 sanitize_version() {
   printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | sed 's/^[vV]//' | cut -c1-64
+}
+
+sanitize_float() {
+  awk -v v="$1" 'BEGIN {
+    if (v !~ /^[0-9]+([.][0-9]+)?$/) { print "0"; exit }
+    n = v + 0
+    if (n < 0) n = 0
+    printf "%.2f", n
+  }'
 }
 
 valid_hex() {
@@ -38,6 +58,31 @@ valid_hex() {
 
 valid_digits() {
   [[ "$1" =~ ^[0-9]{1,40}$ ]]
+}
+
+normalize_mode() {
+  local mode
+  mode="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "$mode" in
+    xmr|monero) printf 'xmr' ;;
+    btcpuzzle|btc|puzzle|"") printf 'btcpuzzle' ;;
+    *) return 1 ;;
+  esac
+}
+
+current_mode() {
+  local mode=""
+  [[ -f "$MODE_FILE" ]] && mode="$(tr -d '[:space:]' < "$MODE_FILE" 2>/dev/null || true)"
+  normalize_mode "$mode" 2>/dev/null || printf 'btcpuzzle'
+}
+
+set_mode_file() {
+  local mode="$1" tmp
+  tmp="$(mktemp "$DATA_DIR/.miner-mode.XXXXXX")" || return 1
+  printf '%s\n' "$mode" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv -f -- "$tmp" "$MODE_FILE" || { rm -f -- "$tmp"; return 1; }
+  return 0
 }
 
 read_hub_endpoint() {
@@ -71,24 +116,59 @@ http_post() {
     "$AGENT_BASE/$endpoint" 2>/dev/null
 }
 
+xmr_configured() {
+  local wallet host port password version
+  wallet="$(conf_value "$CONF" xmr_wallet)"
+  host="$(conf_value "$CONF" xmr_proxy_host)"
+  port="$(conf_value "$CONF" xmr_proxy_port)"
+  password="$(conf_value "$CONF" xmr_proxy_password)"
+  version="$(tr -d '[:space:]' < "$XMRIG_HOME/current-version" 2>/dev/null || true)"
+  [[ -n "$wallet" && -n "$host" && -n "$port" && -n "$password" \
+    && -x "$XMRIG_WRITER" && -f "$XMRIG_CONFIG" \
+    && "$version" =~ ^v[0-9][0-9A-Za-z._-]*$ \
+    && -x "$XMRIG_HOME/versions/$version/xmrig" ]]
+}
+
+thread_count_for_mode() {
+  local mode="$1" threads
+  if [[ "$mode" == "xmr" ]]; then
+    threads="$(conf_value "$CONF" xmr_threads)"
+    [[ -n "$threads" ]] || threads="$(conf_value "$CONF" cpu_threads)"
+  else
+    threads="$(conf_value "$CONF" cpu_threads)"
+  fi
+  threads="$(sanitize_num "$threads")"
+  [[ -n "$threads" ]] || threads="0"
+  printf '%s' "$threads"
+}
+
 send_register() {
-  local worker backend threads total_threads cpu_model puzzle version hostname payload
+  local mode worker backend threads total_threads cpu_model puzzle version hostname payload xmr_avail
+  mode="$(current_mode)"
   worker="$(sanitize_id "$(conf_value "$CONF" worker_name)")"
   [[ -n "$worker" ]] || worker="$DEVICE_ID"
   backend="$(sanitize_id "$(conf_value "$CONF" backend)")"
-  [[ -n "$backend" ]] || backend="unknown"
-  threads="$(sanitize_num "$(conf_value "$CONF" cpu_threads)")"
-  [[ -n "$threads" ]] || threads="0"
+  [[ -n "$backend" ]] || backend="cpu"
+  if [[ "$mode" == "xmr" ]]; then
+    backend="cpu"
+  fi
+  threads="$(thread_count_for_mode "$mode")"
   total_threads="$(nproc 2>/dev/null | tr -cd '0-9' | cut -c1-4)"
   [[ -n "$total_threads" ]] || total_threads="0"
   cpu_model="$(awk -F: '/^[[:space:]]*model name[[:space:]]*:/ { sub(/^[[:space:]]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null | tr -cd 'A-Za-z0-9 ._()+@/-' | cut -c1-120)"
   puzzle="$(sanitize_num "$(conf_value "$CONF" target_puzzle)")"
   [[ -n "$puzzle" ]] || puzzle="71"
-  version="$(sanitize_version "$(tr -d '\r\n' < "$DATA_DIR/current-version" 2>/dev/null || true)")"
+  if [[ "$mode" == "xmr" ]]; then
+    version="$(sanitize_version "$(tr -d '\r\n' < "$XMRIG_HOME/current-version" 2>/dev/null || true)")"
+  else
+    version="$(sanitize_version "$(tr -d '\r\n' < "$DATA_DIR/current-version" 2>/dev/null || true)")"
+  fi
   hostname="$(sanitize_id "$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "$DEVICE_ID")")"
   [[ -n "$hostname" ]] || hostname="$DEVICE_ID"
-  payload="$(printf '{"device_id":"%s","hostname":"%s","worker_name":"%s","backend":"%s","puzzle":%s,"cpu_threads":%s,"cpu_total_threads":%s,"cpu_model":"%s","client_version":"%s"}' \
-    "$DEVICE_ID" "$hostname" "$worker" "$backend" "$puzzle" "$threads" "$total_threads" "$cpu_model" "$version")"
+  xmr_avail=false
+  xmr_configured && xmr_avail=true
+  payload="$(printf '{"device_id":"%s","hostname":"%s","worker_name":"%s","backend":"%s","miner_mode":"%s","xmr_available":%s,"puzzle":%s,"cpu_threads":%s,"cpu_total_threads":%s,"cpu_model":"%s","client_version":"%s"}' \
+    "$DEVICE_ID" "$hostname" "$worker" "$backend" "$mode" "$xmr_avail" "$puzzle" "$threads" "$total_threads" "$cpu_model" "$version")"
   if ! http_post "register" "$payload"; then
     log "btcpuzzle-hub: register failed; will retry"
     return 1
@@ -116,8 +196,131 @@ json_number_in() {
   printf '%s' "$text" | sed -n "s/.*\"${key}\":\([0-9][0-9]*\).*/\1/p" | head -n 1
 }
 
+XMR_HASH=0
+XMR_HASH_1M=0
+XMR_HASH_15M=0
+XMR_SHARES_GOOD=0
+XMR_SHARES_TOTAL=0
+XMR_UPTIME=0
+XMR_HP_ALLOC=0
+XMR_HP_TOTAL=0
+XMR_CONNECTED=0
+
+parse_xmr_summary() {
+  local token port body hash_obj total_arr vals hp_obj first_uptime
+  token="$(conf_value "$CONF" xmr_api_token)"
+  port="$(conf_value "$CONF" xmr_api_port)"
+  [[ -n "$token" && "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+  body="$(curl -fsS --connect-timeout 2 --max-time 4 \
+    -H "Authorization: Bearer $token" \
+    "http://127.0.0.1:${port}/2/summary" 2>/dev/null)" || return 1
+  [[ -n "$body" ]] || return 1
+
+  XMR_HASH=0
+  XMR_HASH_1M=0
+  XMR_HASH_15M=0
+  XMR_SHARES_GOOD=0
+  XMR_SHARES_TOTAL=0
+  XMR_UPTIME=0
+  XMR_HP_ALLOC=0
+  XMR_HP_TOTAL=0
+  XMR_CONNECTED=0
+
+  hash_obj="$(printf '%s' "$body" | grep -o '"hashrate":{[^}]*}' | head -n 1 || true)"
+  total_arr="$(printf '%s' "$hash_obj" | grep -o '"total":\[[^]]*\]' | head -n 1 || true)"
+  if [[ -n "$total_arr" ]]; then
+    vals="$(printf '%s' "$total_arr" | sed -E 's/.*\[([^,]+),([^,]+),([^]]+)\].*/\1 \2 \3/')"
+    set -- $vals
+    XMR_HASH="$(sanitize_float "${1:-0}")"
+    XMR_HASH_1M="$(sanitize_float "${2:-0}")"
+    XMR_HASH_15M="$(sanitize_float "${3:-0}")"
+  fi
+
+  XMR_SHARES_GOOD="$(sanitize_uint "$(json_number_in "$body" shares_good)")"
+  XMR_SHARES_TOTAL="$(sanitize_uint "$(json_number_in "$body" shares_total)")"
+  [[ -n "$XMR_SHARES_GOOD" ]] || XMR_SHARES_GOOD=0
+  [[ -n "$XMR_SHARES_TOTAL" ]] || XMR_SHARES_TOTAL=0
+
+  first_uptime="$(printf '%s' "$body" | grep -o '"uptime":[0-9][0-9]*' | head -n 1 | cut -d: -f2 || true)"
+  XMR_UPTIME="$(sanitize_uint "$first_uptime")"
+  [[ -n "$XMR_UPTIME" ]] || XMR_UPTIME=0
+
+  hp_obj="$(printf '%s' "$body" | grep -o '"hugepages":\[[0-9][0-9]*,[0-9][0-9]*\]' | head -n 1 || true)"
+  if [[ -n "$hp_obj" ]]; then
+    XMR_HP_ALLOC="$(printf '%s' "$hp_obj" | sed -E 's/.*\[([0-9]+),([0-9]+)\].*/\1/')"
+    XMR_HP_TOTAL="$(printf '%s' "$hp_obj" | sed -E 's/.*\[([0-9]+),([0-9]+)\].*/\2/')"
+  fi
+
+  if printf '%s' "$body" | grep -Eq '"connection":\{[^}]*"pool":"[^"]+'; then
+    XMR_CONNECTED=1
+  fi
+  return 0
+}
+
+btcpuzzle_service_active() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl is-active --quiet btcpuzzle.service 2>/dev/null && return 0
+  fi
+  command -v pgrep >/dev/null 2>&1 && pgrep -x btcpuzzle >/dev/null 2>&1
+}
+
+send_metrics() {
+  local mode backend worker threads total_threads puzzle xmr_avail service_active payload
+  mode="$(current_mode)"
+  worker="$(sanitize_id "$(conf_value "$CONF" worker_name)")"
+  [[ -n "$worker" ]] || worker="$DEVICE_ID"
+  backend="$(sanitize_id "$(conf_value "$CONF" backend)")"
+  [[ -n "$backend" ]] || backend="cpu"
+  if [[ "$mode" == "xmr" ]]; then
+    backend="cpu"
+  fi
+  threads="$(thread_count_for_mode "$mode")"
+  total_threads="$(nproc 2>/dev/null | tr -cd '0-9' | cut -c1-4)"
+  [[ -n "$total_threads" ]] || total_threads="0"
+  puzzle="$(sanitize_num "$(conf_value "$CONF" target_puzzle)")"
+  [[ -n "$puzzle" ]] || puzzle="71"
+  xmr_avail=false
+  xmr_configured && xmr_avail=true
+
+  if [[ "$mode" == "xmr" ]]; then
+    if parse_xmr_summary; then
+      service_active=true
+    else
+      service_active=false
+      XMR_HASH=0
+      XMR_HASH_1M=0
+      XMR_HASH_15M=0
+      XMR_SHARES_GOOD=0
+      XMR_SHARES_TOTAL=0
+      XMR_UPTIME=0
+      XMR_HP_ALLOC=0
+      XMR_HP_TOTAL=0
+      XMR_CONNECTED=0
+    fi
+    payload="$(printf '{"device_id":"%s","worker_name":"%s","backend":"cpu","miner_mode":"xmr","xmr_available":%s,"service_active":%s,"puzzle":%s,"cpu_threads":%s,"xmr_hashrate":%s,"xmr_hashrate_1m":%s,"xmr_hashrate_15m":%s,"xmr_shares_good":%s,"xmr_shares_total":%s,"xmr_uptime":%s,"xmr_hugepages_allocated":%s,"xmr_hugepages_total":%s,"xmr_connected":%s}' \
+      "$DEVICE_ID" "$worker" "$xmr_avail" "$service_active" "$puzzle" "$threads" \
+      "$XMR_HASH" "$XMR_HASH_1M" "$XMR_HASH_15M" \
+      "$XMR_SHARES_GOOD" "$XMR_SHARES_TOTAL" "$XMR_UPTIME" \
+      "$XMR_HP_ALLOC" "$XMR_HP_TOTAL" "$XMR_CONNECTED")"
+  else
+    if btcpuzzle_service_active; then
+      service_active=true
+    else
+      service_active=false
+    fi
+    payload="$(printf '{"device_id":"%s","worker_name":"%s","backend":"%s","miner_mode":"btcpuzzle","xmr_available":%s,"service_active":%s,"puzzle":%s,"cpu_threads":%s,"xmr_hashrate":0,"xmr_hashrate_1m":0,"xmr_hashrate_15m":0,"xmr_shares_good":0,"xmr_shares_total":0,"xmr_uptime":0,"xmr_hugepages_allocated":0,"xmr_hugepages_total":0,"xmr_connected":false}' \
+      "$DEVICE_ID" "$worker" "$backend" "$xmr_avail" "$service_active" "$puzzle" "$threads")"
+  fi
+  if ! http_post "metrics" "$payload"; then
+    log "btcpuzzle-hub: metrics report failed; will retry"
+    return 1
+  fi
+  return 0
+}
+
 send_progress() {
   local latest="" file json worker puzzle hex range_hex start end done saved payload
+  [[ "$(current_mode)" == "btcpuzzle" ]] || return 0
   for file in "$DATA_DIR"/ranges/*.checkpoint; do
     [[ -f "$file" ]] || continue
     if [[ -z "$latest" || "$file" -nt "$latest" ]]; then
@@ -166,20 +369,20 @@ post_command_result() {
     "$AGENT_BASE/commands/$id/result" 2>/dev/null || true
 }
 
-update_threads_conf() {
-  local value="$1" tmp
+update_conf_key() {
+  local key="$1" value="$2" tmp
   tmp="$(mktemp "$DATA_DIR/.pool.conf.XXXXXX")" || return 1
   chmod 600 "$tmp" 2>/dev/null || true
-  if ! awk -v n="$value" '
+  if ! awk -v k="$key" -v v="$value" '
     BEGIN { done = 0 }
-    /^[[:space:]]*cpu_threads[[:space:]]*=/ {
-      print "cpu_threads=" n
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      print k "=" v
       done = 1
       next
     }
     { print }
     END {
-      if (!done) print "cpu_threads=" n
+      if (!done) print k "=" v
     }
   ' "$CONF" > "$tmp"; then
     rm -f -- "$tmp"
@@ -191,6 +394,11 @@ update_threads_conf() {
   fi
   chmod 600 "$CONF" 2>/dev/null || true
   return 0
+}
+
+write_xmrig_config() {
+  [[ -x "$XMRIG_WRITER" ]] || return 1
+  BTCPUZZLE_HOME="$DATA_DIR" XMRIG_HOME="$XMRIG_HOME" "$XMRIG_WRITER"
 }
 
 wait_for_client() {
@@ -208,13 +416,71 @@ wait_for_client() {
   systemctl is-active --quiet btcpuzzle.service
 }
 
+wait_for_xmrig() {
+  local token port i
+  token="$(conf_value "$CONF" xmr_api_token)"
+  port="$(conf_value "$CONF" xmr_api_port)"
+  [[ -n "$token" && "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+  for i in $(seq 1 45); do
+    if curl -fsS --connect-timeout 2 --max-time 3 \
+        -H "Authorization: Bearer $token" \
+        "http://127.0.0.1:${port}/2/summary" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+switch_miner() {
+  local target="$1" result status
+  status="failed"
+  if [[ "$target" == "xmr" ]]; then
+    if ! xmr_configured; then
+      result="XMRig config is not available on this device"
+    elif ! write_xmrig_config; then
+      result="could not generate XMRig config"
+    else
+      systemctl stop btcpuzzle.service >/dev/null 2>&1 || true
+      systemctl disable btcpuzzle.service >/dev/null 2>&1 || true
+      systemctl enable xmrig.service >/dev/null 2>&1 || true
+      if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
+        set_mode_file xmr
+        status="done"
+        result="switched to XMR; xmrig is running"
+      else
+        systemctl stop xmrig.service >/dev/null 2>&1 || true
+        systemctl disable xmrig.service >/dev/null 2>&1 || true
+        systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
+        systemctl restart btcpuzzle.service >/dev/null 2>&1 || true
+        set_mode_file btcpuzzle
+        result="xmrig start not confirmed; restored btcpuzzle"
+      fi
+    fi
+  else
+    systemctl stop xmrig.service >/dev/null 2>&1 || true
+    systemctl disable xmrig.service >/dev/null 2>&1 || true
+    systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
+    if systemctl restart btcpuzzle.service >/dev/null 2>&1 && wait_for_client; then
+      set_mode_file btcpuzzle
+      status="done"
+      result="switched to btcpuzzle; client is running"
+    else
+      result="btcpuzzle start not confirmed"
+    fi
+  fi
+  force_refresh=1
+  printf '%s|%s|%s\n' "$CURRENT_COMMAND_ID" "$status" "$result"
+}
+
 execute_command_body() {
-  local body="$1" id action value last_file last last_status last_result status result
+  local body="$1" id action value last_file last last_status last_result status result mode
   id="$(json_number_in "$body" id)"
   action="$(json_string_in "$body" action)"
   value="$(json_string_in "$body" value)"
   [[ "$id" =~ ^[0-9]+$ ]] || return 0
   [[ -n "$action" ]] || return 0
+  CURRENT_COMMAND_ID="$id"
 
   last_file="$DATA_DIR/hub-agent-last-command"
   last="$(cat -- "$last_file" 2>/dev/null || true)"
@@ -228,37 +494,69 @@ execute_command_body() {
 
   status="failed"
   result="unsupported action"
+  mode="$(current_mode)"
   case "$action" in
+    switch_miner)
+      local target
+      if target="$(normalize_mode "$value")"; then
+        local switched
+        switched="$(switch_miner "$target")"
+        status="${switched#*|}"
+        status="${status%%|*}"
+        result="${switched#*|*|}"
+      else
+        result="invalid miner mode"
+      fi
+      ;;
     set_threads)
-      if [[ "$value" =~ ^[0-9]{1,4}$ ]] && (( 10#$value <= 4096 )); then
-        if update_threads_conf "$((10#$value))"; then
-          if systemctl restart btcpuzzle.service >/dev/null 2>&1; then
-            if wait_for_client; then
+      local threads total_threads
+      threads="$(sanitize_num "$value")"
+      total_threads="$(nproc 2>/dev/null | tr -cd '0-9' | cut -c1-4)"
+      [[ -n "$total_threads" ]] || total_threads="4096"
+      if [[ "$value" =~ ^[0-9]{1,4}$ ]] && (( 10#$value <= 4096 && 10#$value <= total_threads )); then
+        threads="$((10#$value))"
+        if [[ "$mode" == "xmr" ]]; then
+          if update_conf_key xmr_threads "$threads" && write_xmrig_config; then
+            if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
               status="done"
-              result="threads updated; client running"
+              result="XMRig threads updated; miner running"
+            else
+              result="threads updated; XMRig start not confirmed"
+            fi
+          else
+            result="could not update XMRig config"
+          fi
+        else
+          if update_conf_key cpu_threads "$threads"; then
+            if systemctl restart btcpuzzle.service >/dev/null 2>&1 && wait_for_client; then
+              status="done"
+              result="btcpuzzle threads updated; client running"
             else
               result="threads updated; client start not confirmed"
             fi
           else
-            result="threads updated; restart failed"
+            result="could not update pool.conf"
           fi
-        else
-          result="could not update pool.conf"
         fi
       else
         result="invalid thread count"
       fi
       ;;
     restart)
-      if systemctl restart btcpuzzle.service >/dev/null 2>&1; then
-        if wait_for_client; then
+      if [[ "$mode" == "xmr" ]]; then
+        if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
+          status="done"
+          result="xmrig restarted; miner running"
+        else
+          result="XMRig restart not confirmed"
+        fi
+      else
+        if systemctl restart btcpuzzle.service >/dev/null 2>&1 && wait_for_client; then
           status="done"
           result="service restarted; client running"
         else
           result="client start not confirmed"
         fi
-      else
-        result="restart failed"
       fi
       ;;
   esac
@@ -266,16 +564,20 @@ execute_command_body() {
   printf '%s|%s|%s\n' "$id" "$status" "$result" > "$last_file" 2>/dev/null || true
   chmod 600 "$last_file" 2>/dev/null || true
   post_command_result "$id" "$status" "$result"
+  force_refresh=1
 }
 
 poll_commands() {
-  local body
+  local body wait_seconds="$COMMAND_WAIT"
+  [[ "$wait_seconds" =~ ^[0-9]+$ ]] || wait_seconds=5
+  (( wait_seconds >= 1 )) || wait_seconds=1
+  (( wait_seconds <= 20 )) || wait_seconds=20
   if ! body="$(curl -fsS \
       --connect-timeout 5 \
-      --max-time 30 \
+      --max-time $(( wait_seconds + 10 )) \
       -A "$USER_AGENT" \
-      "$AGENT_BASE/commands?wait=20" 2>/dev/null)"; then
-    sleep 10
+      "$AGENT_BASE/commands?wait=$wait_seconds" 2>/dev/null)"; then
+    sleep 2
     return 0
   fi
   [[ -n "$body" ]] || return 0
@@ -292,20 +594,34 @@ if ! read_hub_endpoint; then
   log "btcpuzzle-hub: api_url is not a hub relay URL; reporter disabled"
   exit 0
 fi
+if [[ ! -f "$MODE_FILE" ]]; then
+  set_mode_file "$(current_mode)" || true
+fi
 
 trap 'exit 0' INT TERM
 last_register=-300
 last_progress=-60
+last_metrics=-60
+[[ "$PROGRESS_INTERVAL" =~ ^[0-9]+$ ]] && (( 10#$PROGRESS_INTERVAL >= 5 )) || PROGRESS_INTERVAL=60
+[[ "$METRICS_INTERVAL" =~ ^[0-9]+$ ]] && (( 10#$METRICS_INTERVAL >= 1 )) || METRICS_INTERVAL=5
+PROGRESS_INTERVAL="$((10#$PROGRESS_INTERVAL))"
+METRICS_INTERVAL="$((10#$METRICS_INTERVAL))"
 while :; do
   read_hub_endpoint || exit 0
   now="$SECONDS"
-  if (( now - last_register >= 300 )); then
+  loop_mode="$(current_mode)"
+  if (( force_refresh == 1 || now - last_register >= 60 )); then
     send_register || true
     last_register="$now"
   fi
-  if (( now - last_progress >= INTERVAL )); then
+  if (( force_refresh == 1 || now - last_metrics >= METRICS_INTERVAL )); then
+    send_metrics || true
+    last_metrics="$now"
+  fi
+  if [[ "$loop_mode" != "xmr" ]] && (( force_refresh == 1 || now - last_progress >= PROGRESS_INTERVAL )); then
     send_progress || true
     last_progress="$now"
   fi
+  force_refresh=0
   poll_commands
 done

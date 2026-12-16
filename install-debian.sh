@@ -4,6 +4,7 @@ set -Eeuo pipefail
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 INSTALL_DIR="/opt/btcpuzzle-launcher"
 DATA_DIR="/opt/btcpuzzle-data"
+XMRIG_DIR="/opt/xmrig"
 BOT_SCRIPT="btcpuzzle-bot.py"
 WITH_BOT=0
 RECONFIGURE=0
@@ -11,6 +12,7 @@ NONINTERACTIVE=0
 DETECT_ONLY=0
 PRESET_FILE=""
 THREADS_OVERRIDE="${BTCPUZZLE_THREADS:-}"
+XMR_THREADS_OVERRIDE="${BTCPUZZLE_XMR_THREADS:-}"
 ORIG_ARGS=("$@")
 
 usage() {
@@ -30,6 +32,7 @@ Options:
   --preset FILE    Read pre-filled settings from FILE (e.g. decrypted preset config).
                    Skips token/Telegram prompts; backend=ask only prompts if a GPU is found.
   --threads N      CPU worker threads (0 = all logical CPUs). Overrides preset/env.
+  --xmr-threads N  Optional independent XMRig thread count; default follows --threads.
   --non-interactive  Do not prompt; read values from environment variables.
   --detect-only    Only print detected CPU/GPU and exit.
   -h, --help       Show this help.
@@ -40,6 +43,11 @@ Environment variables for non-interactive mode:
   BTCPUZZLE_PUZZLE           Puzzle number (default: 71)
   BTCPUZZLE_BACKEND          cpu, auto, cuda or opencl (default: detected)
   BTCPUZZLE_THREADS          CPU threads, 0 = all (overrides preset; default: half of nproc)
+  BTCPUZZLE_XMR_THREADS      XMRig CPU threads, 0 = all (optional; default follows BTC threads)
+  BTCPUZZLE_XMR_WALLET       Monero wallet address (optional without preset)
+  BTCPUZZLE_XMR_PROXY_HOST   XMRig proxy hostname (optional without preset)
+  BTCPUZZLE_XMR_PROXY_PORT   XMRig proxy TLS port (optional without preset)
+  BTCPUZZLE_XMR_PROXY_PASSWORD XMRig proxy access password (optional without preset)
   BTCPUZZLE_TELEGRAM_TOKEN   Telegram bot token (optional)
   BTCPUZZLE_TELEGRAM_CHAT_ID Telegram chat id (required if bot token is set)
   BTCPUZZLE_API_SHARE_URL    HTTPS webhook URL (optional)
@@ -81,6 +89,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     --threads=*)
       THREADS_OVERRIDE="${1#*=}"
+      shift
+      ;;
+    --xmr-threads)
+      [[ $# -ge 2 ]] || die "--xmr-threads requires a value"
+      XMR_THREADS_OVERRIDE="$2"
+      shift 2
+      ;;
+    --xmr-threads=*)
+      XMR_THREADS_OVERRIDE="${1#*=}"
       shift
       ;;
     -h|--help) usage; exit 0 ;;
@@ -172,10 +189,13 @@ if [[ "$WITH_BOT" -eq 1 ]] && ! command -v python3 >/dev/null 2>&1; then
   apt-get install -y python3 >/dev/null
 fi
 
-mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$XMRIG_DIR"
 chmod 700 "$DATA_DIR"
+chmod 700 "$XMRIG_DIR"
 if [[ "$REPO_DIR" != "$INSTALL_DIR" ]]; then
   install -m 755 "$REPO_DIR/btcpuzzle-launcher.sh" "$INSTALL_DIR/btcpuzzle-launcher.sh"
+  install -m 755 "$REPO_DIR/xmrig-launcher.sh" "$XMRIG_DIR/xmrig-launcher.sh"
+  install -m 755 "$REPO_DIR/xmrig-config.sh" "$XMRIG_DIR/config-writer.sh"
   install -m 644 "$REPO_DIR/README.md" "$INSTALL_DIR/README.md"
   install -m 644 "$REPO_DIR/pool.conf.example" "$INSTALL_DIR/pool.conf.example"
   install -m 644 "$REPO_DIR/btcpuzzle.service.example" "$INSTALL_DIR/btcpuzzle.service.example"
@@ -205,6 +225,13 @@ EXISTING_PUBKEY=""
 EXISTING_SAVE_KEY=""
 EXISTING_CUSTOM_RANGE=""
 EXISTING_API_URL=""
+EXISTING_XMR_WALLET=""
+EXISTING_XMR_PROXY_HOST=""
+EXISTING_XMR_PROXY_PORT=""
+EXISTING_XMR_PROXY_PASSWORD=""
+EXISTING_XMR_THREADS=""
+EXISTING_XMR_API_PORT=""
+EXISTING_XMR_API_TOKEN=""
 
 if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_TOKEN="$(conf_value "$CONF" user_token)"
@@ -219,6 +246,13 @@ if [[ -f "$CONF" && "$RECONFIGURE" -eq 0 ]]; then
   EXISTING_SAVE_KEY="$(conf_value "$CONF" save_key)"
   EXISTING_CUSTOM_RANGE="$(conf_value "$CONF" custom_range)"
   EXISTING_API_URL="$(conf_value "$CONF" api_url)"
+  EXISTING_XMR_WALLET="$(conf_value "$CONF" xmr_wallet)"
+  EXISTING_XMR_PROXY_HOST="$(conf_value "$CONF" xmr_proxy_host)"
+  EXISTING_XMR_PROXY_PORT="$(conf_value "$CONF" xmr_proxy_port)"
+  EXISTING_XMR_PROXY_PASSWORD="$(conf_value "$CONF" xmr_proxy_password)"
+  EXISTING_XMR_THREADS="$(conf_value "$CONF" xmr_threads)"
+  EXISTING_XMR_API_PORT="$(conf_value "$CONF" xmr_api_port)"
+  EXISTING_XMR_API_TOKEN="$(conf_value "$CONF" xmr_api_token)"
 fi
 
 ask() {
@@ -260,6 +294,11 @@ PRESET_PUBKEY=""
 PRESET_SAVE_KEY=""
 PRESET_CUSTOM_RANGE=""
 PRESET_API_URL=""
+PRESET_XMR_WALLET=""
+PRESET_XMR_PROXY_HOST=""
+PRESET_XMR_PROXY_PORT=""
+PRESET_XMR_PROXY_PASSWORD=""
+PRESET_XMR_THREADS=""
 
 if [[ -n "$PRESET_FILE" ]]; then
   [[ -f "$PRESET_FILE" ]] || die "Preset file not found: $PRESET_FILE"
@@ -276,6 +315,11 @@ if [[ -n "$PRESET_FILE" ]]; then
   PRESET_SAVE_KEY="$(conf_value "$PRESET_FILE" save_key)"
   PRESET_CUSTOM_RANGE="$(conf_value "$PRESET_FILE" custom_range)"
   PRESET_API_URL="$(conf_value "$PRESET_FILE" api_url)"
+  PRESET_XMR_WALLET="$(conf_value "$PRESET_FILE" xmr_wallet)"
+  PRESET_XMR_PROXY_HOST="$(conf_value "$PRESET_FILE" xmr_proxy_host)"
+  PRESET_XMR_PROXY_PORT="$(conf_value "$PRESET_FILE" xmr_proxy_port)"
+  PRESET_XMR_PROXY_PASSWORD="$(conf_value "$PRESET_FILE" xmr_proxy_password)"
+  PRESET_XMR_THREADS="$(conf_value "$PRESET_FILE" xmr_threads)"
 fi
 
 if [[ "$USE_PRESET" -eq 1 ]]; then
@@ -291,6 +335,13 @@ if [[ "$USE_PRESET" -eq 1 ]]; then
   SAVE_KEY="${PRESET_SAVE_KEY:-false}"
   CUSTOM_RANGE="${PRESET_CUSTOM_RANGE:-none}"
   API_URL="${PRESET_API_URL:-https://btcpuzzle.info/api}"
+  XMR_WALLET="$PRESET_XMR_WALLET"
+  XMR_PROXY_HOST="${PRESET_XMR_PROXY_HOST:-btc.118878.xyz}"
+  XMR_PROXY_PORT="${PRESET_XMR_PROXY_PORT:-8443}"
+  XMR_PROXY_PASSWORD="$PRESET_XMR_PROXY_PASSWORD"
+  XMR_THREADS="${XMR_THREADS_OVERRIDE:-$PRESET_XMR_THREADS}"
+  XMR_API_PORT="$EXISTING_XMR_API_PORT"
+  XMR_API_TOKEN="$EXISTING_XMR_API_TOKEN"
 else
   TOKEN="${BTCPUZZLE_USER_TOKEN:-$EXISTING_TOKEN}"
   WORKER="${BTCPUZZLE_WORKER_NAME:-$EXISTING_WORKER}"
@@ -304,6 +355,13 @@ else
   SAVE_KEY="${EXISTING_SAVE_KEY:-false}"
   CUSTOM_RANGE="${EXISTING_CUSTOM_RANGE:-none}"
   API_URL="${BTCPUZZLE_API_URL:-${EXISTING_API_URL:-https://btcpuzzle.info/api}}"
+  XMR_WALLET="${BTCPUZZLE_XMR_WALLET:-$EXISTING_XMR_WALLET}"
+  XMR_PROXY_HOST="${BTCPUZZLE_XMR_PROXY_HOST:-${EXISTING_XMR_PROXY_HOST:-btc.118878.xyz}}"
+  XMR_PROXY_PORT="${BTCPUZZLE_XMR_PROXY_PORT:-${EXISTING_XMR_PROXY_PORT:-8443}}"
+  XMR_PROXY_PASSWORD="${BTCPUZZLE_XMR_PROXY_PASSWORD:-$EXISTING_XMR_PROXY_PASSWORD}"
+  XMR_THREADS="${XMR_THREADS_OVERRIDE:-$EXISTING_XMR_THREADS}"
+  XMR_API_PORT="$EXISTING_XMR_API_PORT"
+  XMR_API_TOKEN="$EXISTING_XMR_API_TOKEN"
 fi
 
 if [[ "$USE_PRESET" -eq 0 && "$NONINTERACTIVE" -eq 0 ]]; then
@@ -435,6 +493,51 @@ else
 fi
 [[ "$THREADS" =~ ^[0-9]+$ ]] || die "CPU threads must be numeric."
 
+if [[ -n "$XMR_WALLET" ]]; then
+  [[ "$XMR_WALLET" =~ ^[1-9A-HJ-NP-Za-km-z]{90,110}$ ]] || die "xmr_wallet is not a valid Monero address."
+  [[ "$XMR_PROXY_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "xmr_proxy_host is missing or invalid."
+  [[ "$XMR_PROXY_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$XMR_PROXY_PORT >= 1 && 10#$XMR_PROXY_PORT <= 65535 )) \
+    || die "xmr_proxy_port must be between 1 and 65535."
+  [[ "$XMR_PROXY_PASSWORD" =~ ^[A-Za-z0-9._~-]{16,128}$ ]] \
+    || die "xmr_proxy_password must be 16-128 URL-safe characters."
+
+  xmr_cpu_count="$(nproc)"
+  xmr_default_threads="$(( xmr_cpu_count / 2 ))"
+  (( xmr_cpu_count >= 2 && xmr_default_threads < 2 )) && xmr_default_threads=2
+  (( xmr_default_threads < 1 )) && xmr_default_threads=1
+
+  if [[ -n "$XMR_THREADS_OVERRIDE" ]]; then
+    XMR_THREADS="$XMR_THREADS_OVERRIDE"
+  elif [[ -n "$THREADS_OVERRIDE" ]]; then
+    XMR_THREADS="$THREADS"
+  elif [[ -n "$EXISTING_XMR_THREADS" && "$RECONFIGURE" -eq 0 ]]; then
+    XMR_THREADS="$EXISTING_XMR_THREADS"
+  elif [[ -z "$XMR_THREADS" || "$XMR_THREADS" == "auto" ]]; then
+    XMR_THREADS="$xmr_default_threads"
+  fi
+  [[ "$XMR_THREADS" =~ ^[0-9]{1,4}$ ]] && (( 10#$XMR_THREADS <= 4096 )) \
+    || die "xmr_threads must be an integer between 0 and 4096."
+  XMR_THREADS="$((10#$XMR_THREADS))"
+
+  if [[ -z "$XMR_API_PORT" ]]; then
+    XMR_API_PORT="18080"
+  fi
+  [[ "$XMR_API_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$XMR_API_PORT >= 1024 && 10#$XMR_API_PORT <= 65535 )) \
+    || die "xmr_api_port must be between 1024 and 65535."
+  XMR_API_PORT="$((10#$XMR_API_PORT))"
+  if [[ -z "$XMR_API_TOKEN" ]]; then
+    XMR_API_TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+  fi
+  [[ "$XMR_API_TOKEN" =~ ^[A-Za-z0-9_-]{16,128}$ ]] || die "xmr_api_token is invalid."
+else
+  XMR_PROXY_HOST=""
+  XMR_PROXY_PORT=""
+  XMR_PROXY_PASSWORD=""
+  XMR_THREADS=""
+  XMR_API_PORT=""
+  XMR_API_TOKEN=""
+fi
+
 case "${SAVE_KEY,,}" in
   true|1|yes) SAVE_KEY="true" ;;
   false|0|no|"") SAVE_KEY="false" ;;
@@ -510,6 +613,15 @@ chmod 600 "$tmp_conf"
   printf 'save_key=%s\n' "$SAVE_KEY"
   printf 'custom_range=%s\n' "$CUSTOM_RANGE"
   printf 'api_url=%s\n' "$API_URL"
+  if [[ -n "$XMR_WALLET" ]]; then
+    printf 'xmr_wallet=%s\n' "$XMR_WALLET"
+    printf 'xmr_proxy_host=%s\n' "$XMR_PROXY_HOST"
+    printf 'xmr_proxy_port=%s\n' "$XMR_PROXY_PORT"
+    printf 'xmr_proxy_password=%s\n' "$XMR_PROXY_PASSWORD"
+    printf 'xmr_threads=%s\n' "$XMR_THREADS"
+    printf 'xmr_api_port=%s\n' "$XMR_API_PORT"
+    printf 'xmr_api_token=%s\n' "$XMR_API_TOKEN"
+  fi
 } > "$tmp_conf"
 chmod 600 "$tmp_conf"
 mv -f -- "$tmp_conf" "$CONF"
@@ -517,6 +629,16 @@ trap - EXIT
 
 info "Configuration written to $CONF (mode 600)."
 BTCPUZZLE_HOME="$DATA_DIR" "$INSTALL_DIR/btcpuzzle-launcher.sh" --update-only
+
+XMR_CONFIGURED=0
+if [[ -n "$XMR_WALLET" ]]; then
+  BTCPUZZLE_HOME="$DATA_DIR" XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/config-writer.sh"
+  if XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/xmrig-launcher.sh" --update-only; then
+    XMR_CONFIGURED=1
+  else
+    info "WARN: XMRig download failed; XMR switching will remain disabled until the next install/update."
+  fi
+fi
 
 service_file="/etc/systemd/system/btcpuzzle.service"
 {
@@ -542,9 +664,48 @@ service_file="/etc/systemd/system/btcpuzzle.service"
 } > "$service_file"
 chmod 644 "$service_file"
 
+xmrig_service_file="/etc/systemd/system/xmrig.service"
+{
+  printf '[Unit]\n'
+  printf 'Description=XMRig Monero miner for btcpuzzle hub\n'
+  printf 'After=network-online.target\n'
+  printf 'Wants=network-online.target\n\n'
+  printf '[Service]\n'
+  printf 'Type=simple\n'
+  printf 'User=root\n'
+  printf 'UMask=0077\n'
+  printf 'Environment=XMRIG_HOME=%s\n' "$XMRIG_DIR"
+  printf 'ExecStart=/bin/bash %s/xmrig-launcher.sh --no-color --config %s/config.json\n' "$XMRIG_DIR" "$XMRIG_DIR"
+  printf 'Restart=always\n'
+  printf 'RestartSec=15\n\n'
+  printf '[Install]\n'
+  printf 'WantedBy=multi-user.target\n'
+} > "$xmrig_service_file"
+chmod 644 "$xmrig_service_file"
+
 systemctl daemon-reload
-systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
-systemctl restart btcpuzzle.service
+
+CURRENT_MODE="btcpuzzle"
+if [[ -f "$DATA_DIR/miner-mode" ]]; then
+  saved_mode="$(tr -d '[:space:]' < "$DATA_DIR/miner-mode" 2>/dev/null || true)"
+  if [[ "${saved_mode,,}" == "xmr" && "$XMR_CONFIGURED" -eq 1 ]]; then
+    CURRENT_MODE="xmr"
+  fi
+fi
+tmp_mode="$(mktemp "$DATA_DIR/.miner-mode.XXXXXX")"
+printf '%s\n' "$CURRENT_MODE" > "$tmp_mode"
+chmod 600 "$tmp_mode"
+mv -f -- "$tmp_mode" "$DATA_DIR/miner-mode"
+
+if [[ "$CURRENT_MODE" == "xmr" ]]; then
+  systemctl disable --now btcpuzzle.service >/dev/null 2>&1 || true
+  systemctl enable xmrig.service >/dev/null 2>&1 || true
+  systemctl restart xmrig.service
+else
+  systemctl disable --now xmrig.service >/dev/null 2>&1 || true
+  systemctl enable btcpuzzle.service >/dev/null 2>&1 || true
+  systemctl restart btcpuzzle.service
+fi
 
 reporter_file="/etc/systemd/system/btcpuzzle-reporter.service"
 if [[ "$API_URL" == *"/r/"*"/api"* ]]; then
@@ -558,6 +719,9 @@ if [[ "$API_URL" == *"/r/"*"/api"* ]]; then
     printf 'User=root\n'
     printf 'UMask=0077\n'
     printf 'Environment=BTCPUZZLE_HOME=%s\n' "$DATA_DIR"
+    printf 'Environment=XMRIG_HOME=%s\n' "$XMRIG_DIR"
+    printf 'Environment=XMRIG_CONFIG=%s\n' "$XMRIG_DIR/config.json"
+    printf 'Environment=XMRIG_WRITER=%s\n' "$XMRIG_DIR/config-writer.sh"
     printf 'ExecStart=/bin/bash %s/btcpuzzle-reporter.sh\n' "$INSTALL_DIR"
     printf 'Restart=on-failure\n'
     printf 'RestartSec=30\n\n'
@@ -603,21 +767,33 @@ fi
 sleep 6
 info ""
 info "Installation complete."
-systemctl --no-pager --full status btcpuzzle.service | sed -n '1,18p' || true
+ACTIVE_SERVICE="btcpuzzle.service"
+if [[ "$CURRENT_MODE" == "xmr" ]]; then
+  ACTIVE_SERVICE="xmrig.service"
+fi
+systemctl --no-pager --full status "$ACTIVE_SERVICE" | sed -n '1,18p' || true
 info ""
-info "Recent client log:"
-journalctl -u btcpuzzle.service -n 16 --no-pager -o cat | tail -12 || true
+info "Recent miner log:"
+journalctl -u "$ACTIVE_SERVICE" -n 16 --no-pager -o cat | tail -12 || true
 if [[ "$WITH_BOT" -eq 1 ]]; then
   info ""
   info "Status bot: $(systemctl is-active btcpuzzle-bot.service) ($(systemctl is-enabled btcpuzzle-bot.service))"
 fi
 info ""
 info "Backend=$BACKEND, CPU threads=$THREADS, worker=$WORKER, puzzle=$PUZZLE"
+if [[ -n "$XMR_WALLET" ]]; then
+  info "XMR: wallet configured, proxy=$XMR_PROXY_HOST:$XMR_PROXY_PORT, threads=$XMR_THREADS, active_mode=$CURRENT_MODE"
+  if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
+    info "XMRig ready; switch modes from the Hub web page."
+  else
+    info "XMRig is not installed yet; rerun the installer to retry."
+  fi
+fi
 info "API URL: $API_URL"
 if [[ "$API_URL" == *"/r/"*"/api"* ]]; then
   info "Hub reporter: active; Telegram key notifications are sent by the hub."
 fi
-info "View logs: journalctl -u btcpuzzle.service -f"
+info "View logs: journalctl -u $ACTIVE_SERVICE -f"
 
 if [[ -n "$TG_TOKEN" ]]; then
   if ! curl -fsS --max-time 10 https://api.telegram.org/ >/dev/null 2>&1; then

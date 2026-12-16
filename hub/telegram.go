@@ -312,10 +312,14 @@ func (t *TelegramService) handleCommand(ctx context.Context, text string) (strin
 }
 
 func buildTelegramStatus(d Dashboard) string {
+	totalLine := fmt.Sprintf("在线 %d / %d，离线 %d，BTC 总速度 %s",
+		d.Summary.Online, d.Summary.TotalWorkers, d.Summary.Offline, d.Summary.SpeedText)
+	if d.Summary.TotalXMRHash > 0 {
+		totalLine += "，XMR 总速度 " + d.Summary.XMRHashText
+	}
 	lines := []string{
-		"📊 btcpuzzle 矿工总览",
-		fmt.Sprintf("在线 %d / %d，离线 %d，总速度 %s",
-			d.Summary.Online, d.Summary.TotalWorkers, d.Summary.Offline, d.Summary.SpeedText),
+		"📊 Puzzle 中心矿工总览",
+		totalLine,
 		"",
 	}
 	for _, w := range d.Workers {
@@ -332,12 +336,16 @@ func buildTelegramStatus(d Dashboard) string {
 }
 
 func buildTelegramSpeed(d Dashboard) string {
-	lines := []string{"⚡ 实时算力", "总速度：" + d.Summary.SpeedText, ""}
+	lines := []string{
+		"⚡ 实时算力",
+		fmt.Sprintf("BTC：%s · XMR：%s", d.Summary.SpeedText, d.Summary.XMRHashText),
+		"",
+	}
 	for _, w := range d.Workers {
 		if !w.Online {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%s/%s：%s", w.DeviceID, w.WorkerName, w.SpeedFormatted))
+		lines = append(lines, fmt.Sprintf("%s/%s：%s", w.DeviceID, w.WorkerName, workerSpeedText(w)))
 		if len(lines) >= 40 {
 			break
 		}
@@ -355,7 +363,8 @@ func buildTelegramOnline(d Dashboard) string {
 		if w.Online {
 			state = "在线 · " + formatDuration(w.OnlineSeconds)
 		}
-		lines = append(lines, fmt.Sprintf("%s/%s：%s（%s）", w.DeviceID, w.WorkerName, state, w.SpeedFormatted))
+		lines = append(lines, fmt.Sprintf("%s/%s [%s]：%s（%s）",
+			w.DeviceID, w.WorkerName, minerModeLabel(w), state, workerSpeedText(w)))
 		if len(lines) >= 60 {
 			break
 		}
@@ -394,11 +403,35 @@ func workerLine(w Worker) string {
 		state = "🟢"
 	}
 	extra := w.Model
-	if w.Backend == "cpu" && w.CPUThreads > 0 {
+	if w.MinerMode == "xmr" {
+		if w.CPUThreads > 0 {
+			extra = fmt.Sprintf("CPU %d线程", w.CPUThreads)
+		} else {
+			extra = "CPU 全部线程"
+		}
+	} else if w.Backend == "cpu" && w.CPUThreads > 0 {
 		extra = fmt.Sprintf("CPU %d线程", w.CPUThreads)
 	}
-	return fmt.Sprintf("%s %s/%s · P%d · %s · %s",
-		state, w.DeviceID, w.WorkerName, w.Puzzle, w.SpeedFormatted, extra)
+	target := fmt.Sprintf("P%d", w.Puzzle)
+	if w.MinerMode == "xmr" {
+		target = "XMR"
+	}
+	return fmt.Sprintf("%s %s/%s · %s · %s · %s",
+		state, w.DeviceID, w.WorkerName, target, workerSpeedText(w), extra)
+}
+
+func minerModeLabel(w Worker) string {
+	if w.MinerMode == "xmr" {
+		return "XMR"
+	}
+	return "BTC"
+}
+
+func workerSpeedText(w Worker) string {
+	if w.MinerMode == "xmr" {
+		return w.XMRHashrateText
+	}
+	return w.SpeedFormatted
 }
 
 func formatDuration(seconds int64) string {

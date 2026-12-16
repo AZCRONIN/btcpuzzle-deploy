@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net/url"
 	"os"
@@ -65,6 +66,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			hostname TEXT NOT NULL DEFAULT '',
 			display_name TEXT NOT NULL DEFAULT '',
 			backend TEXT NOT NULL DEFAULT '',
+			miner_mode TEXT NOT NULL DEFAULT 'btcpuzzle',
+			xmr_available INTEGER NOT NULL DEFAULT 0,
 			cpu_threads INTEGER NOT NULL DEFAULT 0,
 			cpu_total_threads INTEGER NOT NULL DEFAULT 0,
 			cpu_model TEXT NOT NULL DEFAULT '',
@@ -81,6 +84,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			model TEXT NOT NULL DEFAULT '',
 			device_count INTEGER NOT NULL DEFAULT 0,
 			speed REAL NOT NULL DEFAULT 0,
+			miner_mode TEXT NOT NULL DEFAULT 'btcpuzzle',
+			xmr_hashrate REAL NOT NULL DEFAULT 0,
+			xmr_hashrate_1m REAL NOT NULL DEFAULT 0,
+			xmr_hashrate_15m REAL NOT NULL DEFAULT 0,
+			xmr_shares_good INTEGER NOT NULL DEFAULT 0,
+			xmr_shares_total INTEGER NOT NULL DEFAULT 0,
+			xmr_uptime INTEGER NOT NULL DEFAULT 0,
+			xmr_hugepages_allocated INTEGER NOT NULL DEFAULT 0,
+			xmr_hugepages_total INTEGER NOT NULL DEFAULT 0,
+			xmr_connected INTEGER NOT NULL DEFAULT 0,
 			range_hex TEXT NOT NULL DEFAULT '',
 			last_seen INTEGER NOT NULL DEFAULT 0,
 			online_since INTEGER NOT NULL DEFAULT 0,
@@ -146,8 +159,29 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"display_name", `ALTER TABLE devices ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`},
 		{"cpu_total_threads", `ALTER TABLE devices ADD COLUMN cpu_total_threads INTEGER NOT NULL DEFAULT 0`},
 		{"cpu_model", `ALTER TABLE devices ADD COLUMN cpu_model TEXT NOT NULL DEFAULT ''`},
+		{"miner_mode", `ALTER TABLE devices ADD COLUMN miner_mode TEXT NOT NULL DEFAULT 'btcpuzzle'`},
+		{"xmr_available", `ALTER TABLE devices ADD COLUMN xmr_available INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := s.ensureColumn(ctx, "devices", column.name, column.ddl); err != nil {
+			return err
+		}
+	}
+	for _, column := range []struct {
+		name string
+		ddl  string
+	}{
+		{"miner_mode", `ALTER TABLE workers ADD COLUMN miner_mode TEXT NOT NULL DEFAULT 'btcpuzzle'`},
+		{"xmr_hashrate", `ALTER TABLE workers ADD COLUMN xmr_hashrate REAL NOT NULL DEFAULT 0`},
+		{"xmr_hashrate_1m", `ALTER TABLE workers ADD COLUMN xmr_hashrate_1m REAL NOT NULL DEFAULT 0`},
+		{"xmr_hashrate_15m", `ALTER TABLE workers ADD COLUMN xmr_hashrate_15m REAL NOT NULL DEFAULT 0`},
+		{"xmr_shares_good", `ALTER TABLE workers ADD COLUMN xmr_shares_good INTEGER NOT NULL DEFAULT 0`},
+		{"xmr_shares_total", `ALTER TABLE workers ADD COLUMN xmr_shares_total INTEGER NOT NULL DEFAULT 0`},
+		{"xmr_uptime", `ALTER TABLE workers ADD COLUMN xmr_uptime INTEGER NOT NULL DEFAULT 0`},
+		{"xmr_hugepages_allocated", `ALTER TABLE workers ADD COLUMN xmr_hugepages_allocated INTEGER NOT NULL DEFAULT 0`},
+		{"xmr_hugepages_total", `ALTER TABLE workers ADD COLUMN xmr_hugepages_total INTEGER NOT NULL DEFAULT 0`},
+		{"xmr_connected", `ALTER TABLE workers ADD COLUMN xmr_connected INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if err := s.ensureColumn(ctx, "workers", column.name, column.ddl); err != nil {
 			return err
 		}
 	}
@@ -197,6 +231,10 @@ func (s *Store) upsertDevice(ctx context.Context, req RegisterRequest, now int64
 	deviceID := sanitizeDeviceID(req.DeviceID, req.Hostname)
 	hostname := sanitizeDeviceID(req.Hostname, deviceID)
 	backend := truncateString(req.Backend, 32)
+	minerMode := normalizeMinerMode(req.MinerMode)
+	if minerMode == "" {
+		minerMode = "btcpuzzle"
+	}
 	version := truncateString(req.ClientVersion, 64)
 	cpuModel := truncateString(req.CPUModel, 200)
 	if req.CPUThreads < 0 || req.CPUThreads > 4096 {
@@ -208,13 +246,25 @@ func (s *Store) upsertDevice(ctx context.Context, req RegisterRequest, now int64
 	if req.Puzzle < 0 || req.Puzzle > 1000000 {
 		req.Puzzle = 0
 	}
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO devices(device_id, hostname, backend, cpu_threads, cpu_total_threads, cpu_model,
+	xmrAvailable := 0
+	if req.XMRAvailable {
+		xmrAvailable = 1
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO devices(device_id, hostname, backend, miner_mode, xmr_available,
+                    cpu_threads, cpu_total_threads, cpu_model,
                     client_version, puzzle, registered_at, updated_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id) DO UPDATE SET
     hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE devices.hostname END,
     backend = CASE WHEN excluded.backend != '' THEN excluded.backend ELSE devices.backend END,
+    miner_mode = excluded.miner_mode,
+    xmr_available = CASE WHEN excluded.xmr_available != 0 THEN 1 ELSE devices.xmr_available END,
     cpu_threads = excluded.cpu_threads,
     cpu_total_threads = CASE WHEN excluded.cpu_total_threads > 0 THEN excluded.cpu_total_threads ELSE devices.cpu_total_threads END,
     cpu_model = CASE WHEN excluded.cpu_model != '' THEN excluded.cpu_model ELSE devices.cpu_model END,
@@ -222,8 +272,28 @@ ON CONFLICT(device_id) DO UPDATE SET
     puzzle = CASE WHEN excluded.puzzle > 0 THEN excluded.puzzle ELSE devices.puzzle END,
     registered_at = excluded.registered_at,
     updated_at = excluded.updated_at`,
-		deviceID, hostname, backend, req.CPUThreads, req.CPUTotalThreads, cpuModel, version, req.Puzzle, now, now)
-	return err
+		deviceID, hostname, backend, minerMode, xmrAvailable,
+		req.CPUThreads, req.CPUTotalThreads, cpuModel, version, req.Puzzle, now, now)
+	if err != nil {
+		return err
+	}
+	if minerMode == "xmr" {
+		_, err = tx.ExecContext(ctx, `
+UPDATE workers SET miner_mode = 'xmr', speed = 0, updated_at = ?
+WHERE device_id = ?`, now, deviceID)
+	} else {
+		_, err = tx.ExecContext(ctx, `
+UPDATE workers SET miner_mode = 'btcpuzzle',
+                   xmr_hashrate = 0, xmr_hashrate_1m = 0, xmr_hashrate_15m = 0,
+                   xmr_shares_good = 0, xmr_shares_total = 0, xmr_uptime = 0,
+                   xmr_hugepages_allocated = 0, xmr_hugepages_total = 0,
+                   xmr_connected = 0, updated_at = ?
+WHERE device_id = ?`, now, deviceID)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type workerState struct {
@@ -527,6 +597,140 @@ ON CONFLICT(id) DO UPDATE SET
 	return tx.Commit()
 }
 
+func nonNegativeFinite(value float64) float64 {
+	if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
+	return value
+}
+
+func (s *Store) recordMetrics(ctx context.Context, req MetricsRequest, now int64) error {
+	deviceID := sanitizeDeviceID(req.DeviceID, req.WorkerName)
+	workerName := sanitizeWorkerName(req.WorkerName)
+	id := workerKey(deviceID, workerName)
+	minerMode := normalizeMinerMode(req.MinerMode)
+	if minerMode == "" {
+		return fmt.Errorf("invalid miner mode")
+	}
+	if req.CPUThreads < 0 || req.CPUThreads > 4096 {
+		req.CPUThreads = 0
+	}
+	if req.Puzzle < 0 || req.Puzzle > 1_000_000 {
+		req.Puzzle = 0
+	}
+	hashrate := nonNegativeFinite(req.XMRHashrate)
+	hashrate1m := nonNegativeFinite(req.XMRHashrate1m)
+	hashrate15m := nonNegativeFinite(req.XMRHashrate15m)
+	if minerMode != "xmr" {
+		hashrate, hashrate1m, hashrate15m = 0, 0, 0
+		req.XMRSharesGood, req.XMRSharesTotal, req.XMRUptime = 0, 0, 0
+		req.XMRHugePagesAlloc, req.XMRHugePagesTotal = 0, 0
+		req.XMRConnected = false
+	}
+	if req.XMRSharesGood < 0 {
+		req.XMRSharesGood = 0
+	}
+	if req.XMRSharesTotal < req.XMRSharesGood {
+		req.XMRSharesTotal = req.XMRSharesGood
+	}
+	if req.XMRUptime < 0 {
+		req.XMRUptime = 0
+	}
+	if req.XMRHugePagesAlloc < 0 {
+		req.XMRHugePagesAlloc = 0
+	}
+	if req.XMRHugePagesTotal < req.XMRHugePagesAlloc {
+		req.XMRHugePagesTotal = req.XMRHugePagesAlloc
+	}
+	xmrConnected := 0
+	if req.XMRConnected && req.ServiceActive {
+		xmrConnected = 1
+	}
+	xmrAvailable := 0
+	if req.XMRAvailable {
+		xmrAvailable = 1
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.ensureDeviceTx(ctx, tx, deviceID, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE devices
+SET miner_mode = ?, xmr_available = CASE WHEN ? = 1 THEN 1 ELSE xmr_available END,
+    cpu_threads = ?, updated_at = ?
+WHERE device_id = ?`, minerMode, xmrAvailable, req.CPUThreads, now, deviceID); err != nil {
+		return err
+	}
+	st, err := s.workerStateTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	explicitOffline := 0
+	onlineSince := int64(0)
+	totalOnline := st.totalOnline
+	if req.ServiceActive {
+		onlineSince = st.onlineSince
+		wasOnline := st.exists && !st.explicitOffline && st.lastSeen > 0 && now-st.lastSeen <= s.offlineAfter
+		if !wasOnline {
+			if st.exists && st.onlineSince > 0 && st.lastSeen > st.onlineSince {
+				totalOnline += st.lastSeen - st.onlineSince
+			}
+			onlineSince = now
+		}
+	} else {
+		explicitOffline = 1
+		wasOnline := st.exists && !st.explicitOffline && st.lastSeen > 0 && now-st.lastSeen <= s.offlineAfter
+		if wasOnline && st.onlineSince > 0 && now > st.onlineSince {
+			totalOnline += now - st.onlineSince
+		}
+		hashrate, hashrate1m, hashrate15m = 0, 0, 0
+		req.XMRSharesGood, req.XMRSharesTotal, req.XMRUptime = 0, 0, 0
+		req.XMRHugePagesAlloc, req.XMRHugePagesTotal = 0, 0
+		xmrConnected = 0
+	}
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO workers(id, device_id, worker_name, puzzle, miner_mode,
+                    last_seen, online_since, explicit_offline, online_seconds_total,
+                    xmr_hashrate, xmr_hashrate_1m, xmr_hashrate_15m,
+                    xmr_shares_good, xmr_shares_total, xmr_uptime,
+                    xmr_hugepages_allocated, xmr_hugepages_total, xmr_connected,
+                    created_at, updated_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    puzzle = CASE WHEN excluded.puzzle > 0 THEN excluded.puzzle ELSE workers.puzzle END,
+    miner_mode = excluded.miner_mode,
+    speed = CASE WHEN excluded.miner_mode = 'xmr' OR excluded.explicit_offline = 1 THEN 0 ELSE workers.speed END,
+    last_seen = excluded.last_seen,
+    online_since = excluded.online_since,
+    explicit_offline = excluded.explicit_offline,
+    online_seconds_total = excluded.online_seconds_total,
+    xmr_hashrate = excluded.xmr_hashrate,
+    xmr_hashrate_1m = excluded.xmr_hashrate_1m,
+    xmr_hashrate_15m = excluded.xmr_hashrate_15m,
+    xmr_shares_good = excluded.xmr_shares_good,
+    xmr_shares_total = excluded.xmr_shares_total,
+    xmr_uptime = excluded.xmr_uptime,
+    xmr_hugepages_allocated = excluded.xmr_hugepages_allocated,
+    xmr_hugepages_total = excluded.xmr_hugepages_total,
+    xmr_connected = excluded.xmr_connected,
+    updated_at = excluded.updated_at`,
+		id, deviceID, workerName, req.Puzzle, minerMode,
+		now, onlineSince, explicitOffline, totalOnline,
+		hashrate, hashrate1m, hashrate15m,
+		req.XMRSharesGood, req.XMRSharesTotal, req.XMRUptime,
+		req.XMRHugePagesAlloc, req.XMRHugePagesTotal, xmrConnected,
+		now, now)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // recordEvent returns true only the first time a fingerprint is seen.
 func (s *Store) recordEvent(ctx context.Context, fingerprint, kind, deviceID, workerName string, now int64) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
@@ -590,11 +794,15 @@ func (s *Store) dashboard(ctx context.Context, telegramConfigured bool) (Dashboa
 	now := unixNow()
 	rows, err := s.db.QueryContext(ctx, `
 SELECT w.id, w.device_id, COALESCE(d.hostname, ''), COALESCE(d.display_name, ''), w.worker_name, w.puzzle,
-       COALESCE(d.backend, ''), COALESCE(d.cpu_threads, 0), COALESCE(d.cpu_total_threads, 0),
+       COALESCE(d.backend, ''), COALESCE(d.miner_mode, 'btcpuzzle'), COALESCE(d.xmr_available, 0),
+       COALESCE(d.cpu_threads, 0), COALESCE(d.cpu_total_threads, 0),
        COALESCE(d.cpu_model, ''), COALESCE(d.client_version, ''),
        w.model, w.device_count, w.speed, w.range_hex, w.last_seen, w.online_since,
        w.explicit_offline, w.ranges_scanned, w.online_seconds_total,
-       w.progress_hex, w.progress_done, w.progress_total, w.progress_saved_at, w.updated_at
+       w.progress_hex, w.progress_done, w.progress_total, w.progress_saved_at, w.updated_at,
+       w.miner_mode, w.xmr_hashrate, w.xmr_hashrate_1m, w.xmr_hashrate_15m,
+       w.xmr_shares_good, w.xmr_shares_total, w.xmr_uptime,
+       w.xmr_hugepages_allocated, w.xmr_hugepages_total, w.xmr_connected
 FROM workers w
 LEFT JOIN devices d ON d.device_id = w.device_id`)
 	if err != nil {
@@ -609,15 +817,31 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 		var progressHex string
 		var onlineSince int64
 		var storedOnlineTotal int64
+		var deviceMode string
+		var xmrAvailable int
+		var workerMode string
+		var xmrConnected int
 		if err := rows.Scan(
 			&w.ID, &w.DeviceID, &w.Hostname, &w.DisplayName, &w.WorkerName, &w.Puzzle,
-			&w.Backend, &w.CPUThreads, &w.CPUTotalThreads, &w.CPUModel, &w.ClientVersion,
+			&w.Backend, &deviceMode, &xmrAvailable, &w.CPUThreads, &w.CPUTotalThreads, &w.CPUModel, &w.ClientVersion,
 			&w.Model, &w.DeviceCount, &w.Speed, &w.RangeHex, &w.LastSeen, &onlineSince,
 			&explicitOffline, &w.RangesScanned, &storedOnlineTotal,
 			&progressHex, &w.ProgressDone, &w.ProgressTotal, &w.ProgressSavedAt, &w.UpdatedAt,
+			&workerMode, &w.XMRHashrate, &w.XMRHashrate1m, &w.XMRHashrate15m,
+			&w.XMRSharesGood, &w.XMRSharesTotal, &w.XMRUptime,
+			&w.XMRHugePagesAlloc, &w.XMRHugePagesTotal, &xmrConnected,
 		); err != nil {
 			return Dashboard{}, err
 		}
+		w.MinerMode = normalizeMinerMode(workerMode)
+		if w.MinerMode == "" {
+			w.MinerMode = normalizeMinerMode(deviceMode)
+		}
+		if w.MinerMode == "" {
+			w.MinerMode = "btcpuzzle"
+		}
+		w.XMRAvailable = xmrAvailable != 0
+		w.XMRConnected = xmrConnected != 0
 		w.Online = explicitOffline == 0 && w.LastSeen > 0 && now-w.LastSeen <= s.offlineAfter
 		w.TotalOnlineSecs = storedOnlineTotal
 		if w.Online && onlineSince > 0 {
@@ -636,9 +860,10 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 			}
 		}
 		w.SpeedFormatted = formatSpeed(w.Speed)
+		w.XMRHashrateText = formatHashrate(w.XMRHashrate)
 		// Compute progress against the stored total. Progress data is discarded
 		// whenever a new range is assigned, but verify the range here as well.
-		if w.ProgressDone != "" && w.ProgressTotal != "" && progressHex != "" && w.RangeHex != "" && progressHex == w.RangeHex {
+		if w.MinerMode != "xmr" && w.ProgressDone != "" && w.ProgressTotal != "" && progressHex != "" && w.RangeHex != "" && progressHex == w.RangeHex {
 			done, okDone := new(big.Int).SetString(w.ProgressDone, 10)
 			total, okTotal := new(big.Int).SetString(w.ProgressTotal, 10)
 			if okDone && okTotal && total.Sign() > 0 {
@@ -680,12 +905,17 @@ LEFT JOIN devices d ON d.device_id = w.device_id`)
 	for _, w := range workers {
 		if w.Online {
 			summary.Online++
-			summary.TotalSpeed += w.Speed
+			if w.MinerMode == "xmr" {
+				summary.TotalXMRHash += w.XMRHashrate
+			} else {
+				summary.TotalSpeed += w.Speed
+			}
 		} else {
 			summary.Offline++
 		}
 	}
 	summary.SpeedText = formatSpeed(summary.TotalSpeed)
+	summary.XMRHashText = formatHashrate(summary.TotalXMRHash)
 
 	foundKeys, err := s.listFoundKeys(ctx, 50)
 	if err != nil {
@@ -746,15 +976,18 @@ type deviceCommandMeta struct {
 	CPUThreads      int
 	CPUTotalThreads int
 	Backend         string
+	MinerMode       string
+	XMRAvailable    bool
 }
 
 func (s *Store) deviceCommandMeta(ctx context.Context, deviceID string) (deviceCommandMeta, error) {
 	var meta deviceCommandMeta
-	var threads, total int
-	var backend sql.NullString
+	var threads, total, xmrAvailable int
+	var backend, minerMode sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-SELECT cpu_threads, cpu_total_threads, backend FROM devices WHERE device_id = ?`, deviceID).
-		Scan(&threads, &total, &backend)
+SELECT cpu_threads, cpu_total_threads, backend, miner_mode, xmr_available
+FROM devices WHERE device_id = ?`, deviceID).
+		Scan(&threads, &total, &backend, &minerMode, &xmrAvailable)
 	if errors.Is(err, sql.ErrNoRows) {
 		return meta, nil
 	}
@@ -765,6 +998,11 @@ SELECT cpu_threads, cpu_total_threads, backend FROM devices WHERE device_id = ?`
 	meta.CPUThreads = threads
 	meta.CPUTotalThreads = total
 	meta.Backend = backend.String
+	meta.MinerMode = normalizeMinerMode(minerMode.String)
+	if meta.MinerMode == "" {
+		meta.MinerMode = "btcpuzzle"
+	}
+	meta.XMRAvailable = xmrAvailable != 0
 	return meta, nil
 }
 

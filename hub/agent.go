@@ -57,7 +57,7 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 		return
-	case "register", "progress":
+	case "register", "progress", "metrics":
 		if len(rest) != 1 {
 			http.NotFound(w, r)
 			return
@@ -82,6 +82,8 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentRegister(w, r, deviceID, body)
 	case "progress":
 		s.handleAgentProgress(w, r, deviceID, body)
+	case "metrics":
+		s.handleAgentMetrics(w, r, deviceID, body)
 	}
 }
 
@@ -111,6 +113,10 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request, pat
 	req.DeviceID = deviceID
 	req.Hostname = sanitizeDeviceID(req.Hostname, deviceID)
 	req.Backend = truncateString(strings.ToLower(req.Backend), 32)
+	req.MinerMode = normalizeMinerMode(req.MinerMode)
+	if req.MinerMode == "" {
+		req.MinerMode = "btcpuzzle"
+	}
 	req.CPUModel = truncateString(req.CPUModel, 200)
 	req.ClientVersion = truncateString(req.ClientVersion, 64)
 	if req.Puzzle < 0 || req.Puzzle > 1_000_000 {
@@ -128,6 +134,45 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request, pat
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device_id": deviceID})
+}
+
+func (s *Server) handleAgentMetrics(w http.ResponseWriter, r *http.Request, pathDeviceID string, body []byte) {
+	var req MetricsRequest
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	if strings.TrimSpace(req.WorkerName) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "worker_name is required"})
+		return
+	}
+	req.WorkerName = sanitizeWorkerName(req.WorkerName)
+	req.MinerMode = normalizeMinerMode(req.MinerMode)
+	if req.MinerMode == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid miner_mode"})
+		return
+	}
+	req.Backend = truncateString(strings.ToLower(req.Backend), 32)
+	if req.Backend == "" {
+		req.Backend = "cpu"
+	}
+	req.DeviceID = pathDeviceID
+	if req.DeviceID == "" {
+		req.DeviceID = req.WorkerName
+	}
+	req.DeviceID = sanitizeDeviceID(req.DeviceID, req.WorkerName)
+	if req.DeviceID == "unknown" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "device id is required"})
+		return
+	}
+	if err := s.store.recordMetrics(r.Context(), req, unixNow()); err != nil {
+		s.logger.Printf("metrics update failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "database error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleAgentProgress(w http.ResponseWriter, r *http.Request, pathDeviceID string, body []byte) {
