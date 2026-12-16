@@ -17,8 +17,7 @@ Hub 只把 `keyFound` 主动发送到 Telegram，其他事件仅更新网页状�
 - 设备在线/离线状态和连续在线时长
 - RSA 加密后的密钥密文保存、网页显示和 Telegram 推送
 - 网页设备卡片操作：显示名称重命名、CPU 线程数调整、重启挖矿服务
-- 安全命令终端：HTTP 长轮询下发白名单命令，不提供任意 shell
-- 指令队列和最近执行记录，矿机不需要开放任何入站端口
+- HTTP 命令队列：矿机长轮询领取白名单操作，不需要开放任何入站端口
 - 强密码登录、签名 Cookie、登录失败限流
 - 单二进制、内嵌网页、SQLite，无需 Node/Python/Docker/Redis/PostgreSQL
 
@@ -31,7 +30,7 @@ Hub 只把 `keyFound` 主动发送到 Telegram，其他事件仅更新网页状�
   └─ /agent/<token>/d/<device>/*  → reporter（线程、版本、进度、命令长轮询）
 
 浏览器
-  └─ https://<域名>               → OpenResty → Hub（网页 / 命令终端 / SQLite）
+  └─ https://<域名>               → OpenResty → Hub（设备状态网页 / SQLite）
 
 Telegram
   └─ Hub 主动发送 keyFound；Bot 手动查询 /status /hashrate /online /found
@@ -124,13 +123,13 @@ Hub 模式下安装器会自动启用 `btcpuzzle-reporter.service`。reporter �
 
 它不会上传 `user_token`、`proofKeys` 或任何目标私钥。
 
-## 网页命令与安全终端
+## 网页设备操作
 
-网页只允许以下白名单操作，不执行任意 shell 命令：
+网页设备卡片只允许以下白名单操作，不提供终端或任意 shell：
 
-- `rename 名称`：修改网页显示名称，立即生效，不改官方 worker 身份
-- `threads N`：修改 CPU 挖矿线程数，`0` 表示全部逻辑线程
-- `restart`：重启 `btcpuzzle.service`
+- 重命名：修改网页显示名称，立即生效，不改官方 worker 身份
+- 改线程：修改 CPU 挖矿线程数，`0` 表示全部逻辑线程
+- 重启挖矿：重启 `btcpuzzle.service`
 
 线程数和重启命令会记入 SQLite 命令队列。矿机 reporter 使用 HTTP 长轮询
 `GET /agent/<token>/d/<device>/commands?wait=20` 主动拉取命令；网页下发后通常数秒内执行。

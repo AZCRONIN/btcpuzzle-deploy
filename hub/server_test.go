@@ -386,11 +386,14 @@ func TestLoginRateLimitAndStaticAssets(t *testing.T) {
 	env := newTestEnv(t, false)
 	root := env.doJSON(t, http.MethodGet, "/", nil, nil)
 	if root.Code != http.StatusOK || !strings.Contains(root.Body.String(), "Puzzle 中心") ||
-		strings.Contains(root.Body.String(), "输入管理密码查看设备在线状态") {
+		strings.Contains(root.Body.String(), "输入管理密码查看设备在线状态") ||
+		strings.Contains(root.Body.String(), "安全命令终端") {
 		t.Fatalf("index response status=%d", root.Code)
 	}
 	js := env.doJSON(t, http.MethodGet, "/app.js", nil, nil)
-	if js.Code != http.StatusOK || !strings.Contains(js.Body.String(), "refreshDashboard") {
+	if js.Code != http.StatusOK || !strings.Contains(js.Body.String(), "refreshDashboard") ||
+		!strings.Contains(js.Body.String(), "sendDeviceCommand") ||
+		strings.Contains(js.Body.String(), "handleTerminalCommand") {
 		t.Fatalf("app.js response status=%d", js.Code)
 	}
 	health := env.doJSON(t, http.MethodGet, "/healthz", nil, nil)

@@ -76,29 +76,6 @@
       <p id="workers-empty" class="empty-state" hidden>还没有设备上报。启动带 Hub 配置的矿机后，这里会出现实时状态。</p>
     </section>
 
-    <section class="panel terminal-panel" aria-labelledby="terminal-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">COMMAND CONSOLE</p>
-          <h2 id="terminal-title">安全命令终端</h2>
-        </div>
-        <span class="pill">HTTP 下发</span>
-      </div>
-      <p class="muted small">只执行白名单命令，不提供任意 shell。设备在线时通常几秒内执行。</p>
-      <div class="terminal-toolbar">
-        <label for="terminal-device">目标设备</label>
-        <select id="terminal-device"></select>
-      </div>
-      <div id="terminal-output" class="terminal-output" role="log" aria-live="polite"></div>
-      <form id="terminal-form" class="terminal-form" autocomplete="off">
-        <span class="terminal-prompt" aria-hidden="true">$</span>
-        <input id="terminal-input" type="text" maxlength="120" placeholder="help / status / threads 6 / rename 主机A / restart" aria-label="终端命令">
-        <button class="primary-button compact" type="submit">执行</button>
-      </form>
-      <p class="terminal-help">命令：<code>help</code> · <code>status</code> · <code>threads N</code> · <code>rename 名称</code> · <code>restart</code> · <code>clear</code></p>
-      <div id="command-history" class="command-history"></div>
-    </section>
-
     <section class="panel" aria-labelledby="keys-title">
       <div class="section-heading">
         <div>
@@ -118,6 +95,7 @@
     </footer>
   </main>
 
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <noscript>此页面需要启用 JavaScript。</noscript>
 </body>
 </html>

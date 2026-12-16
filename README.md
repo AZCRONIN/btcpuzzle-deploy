@@ -21,7 +21,7 @@
 | `deploy-preset.sh` / `preset/pool.preset.conf.gpg` | 零填写部署：提示输入一次预设密码，解密预置配置后自动安装 |
 | `btcpuzzle-bot.py` / `btcpuzzle-bot.service.example` | 只读 Telegram 状态机器人：查询本机算力、在线状态、任务进度与矿池情况 |
 | `btcpuzzle-reporter.sh` | Hub 模式 agent：上报线程数、版本、range 进度，并长轮询执行网页白名单命令；不上传令牌或私钥 |
-| `hub/` | VPS 中枢：API/Webhook 中转、设备状态网页、安全命令终端、SQLite、强密码登录、Telegram 通知 |
+| `hub/` | VPS 中枢：API/Webhook 中转、设备状态网页、HTTP 设备操作、SQLite、强密码登录、Telegram 通知 |
 | `keys/user-public.pem` | 随仓库分发的 RSA 公钥，用于加密找到的私钥（不是私钥） |
 
 ## VPS 中枢模式
