@@ -24,6 +24,7 @@
 | `deploy-preset.sh` / `preset/pool.preset.conf.gpg` | 零填写部署：提示输入一次预设密码，解密预置配置后自动安装 |
 | `btcpuzzle-bot.py` / `btcpuzzle-bot.service.example` | 只读 Telegram 状态机器人：查询本机算力、在线状态、任务进度与矿池情况 |
 | `btcpuzzle-reporter.sh` | Hub 模式 agent：上报线程数、版本、range 进度，并长轮询执行网页白名单命令；不上传令牌或私钥 |
+| `update-agent.sh` | Agent 自更新脚本：原子更新脚本和 systemd 单元，不停止当前 BTC/XMR 挖矿 |
 | `hub/` | VPS 中枢：API/Webhook 中转、设备状态网页、HTTP 设备操作、SQLite、强密码登录、Telegram 通知 |
 | `keys/user-public.pem` | 随仓库分发的 RSA 公钥，用于加密找到的私钥（不是私钥） |
 
@@ -57,6 +58,17 @@ Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{wo
 - 自动检测 CPU 物理核心/超线程拓扑、内存、MSR 和 HugePages，自动选择线程数、CPU 绑定、RandomX `fast/light` 模式与 1GB 页策略。
 - 安装/调优时可自动配置并持久化 2MB HugePages（`/etc/sysctl.d/99-xmrig-hugepages.conf`）；MSR 不可用时自动关闭 `rdmsr/wrmsr`，不再输出无意义警告。
 - 网页可切换 `BTC Puzzle` / `XMR`、暂停/启动当前矿工、修改线程数、一键“自动调优”、重启当前矿工、重命名设备。暂停会停止并禁用当前矿工服务，但保留模式、配置和进度；网页显示“已暂停”。
+- 网页顶部“更新全部 Agent”会批量下发自更新命令；每台矿机只更新脚本和服务定义，不打断正在运行的矿工，更新回报后由新 agent 自动接管。
+
+旧版 agent 还不认识 `update_agent` 命令时，需要先手动做一次不打断挖矿的 bootstrap；之后即可全部走网页批量更新：
+
+```bash
+d=$(mktemp -d /tmp/btcpuzzle-deploy.XXXXXX) \
+  && git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git "$d" \
+  && "$d/update-agent.sh"
+```
+
+这个脚本不需要预设密码、不修改 `pool.conf` / `xmr.conf`、不停止 BTC/XMR 矿工，只更新脚本和 systemd 单元并重启 reporter。
 - 网页约每 5 秒通过 HTTP 上报 XMR 算力、shares、HugePages、连接状态；不使用 WebSocket。
 - Telegram 不主动通知 XMR payout / 上下线；仅 `keyFound` 主动推送，`/status`、`/hashrate`、`/online` 可手动查看 XMR 状态。
 

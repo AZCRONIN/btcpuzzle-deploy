@@ -748,6 +748,71 @@ func TestXMRMetricsSwitchAndTelegramStatus(t *testing.T) {
 	}
 }
 
+func TestBatchAgentUpdateEndpoint(t *testing.T) {
+	env := newTestEnv(t, false)
+	for _, id := range []string{"rig-a", "rig-b"} {
+		rec := env.doJSON(t, http.MethodPost,
+			"/agent/"+env.cfg.RelayToken+"/d/"+id+"/register",
+			map[string]any{
+				"hostname": id, "worker_name": id, "backend": "cpu",
+				"miner_mode": "btcpuzzle", "cpu_threads": 2, "cpu_total_threads": 4,
+			}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("register %s status=%d body=%s", id, rec.Code, rec.Body.String())
+		}
+	}
+	cookie := env.login(t)
+	postBatch := func(withMarker bool) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"action": "update_agent", "device_ids": []string{}})
+		req := httptest.NewRequest(http.MethodPost, "/api/commands/batch", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if withMarker {
+			req.Header.Set("X-Requested-With", "btcpuzzle-hub")
+		}
+		req.AddCookie(cookie)
+		out := httptest.NewRecorder()
+		env.handler.ServeHTTP(out, req)
+		return out
+	}
+	if out := postBatch(false); out.Code != http.StatusForbidden {
+		t.Fatalf("batch without marker status=%d, want 403", out.Code)
+	}
+	first := postBatch(true)
+	if first.Code != http.StatusOK {
+		t.Fatalf("batch status=%d body=%s", first.Code, first.Body.String())
+	}
+	var result struct {
+		Queued  []batchQueuedItem  `json:"queued"`
+		Skipped []batchSkippedItem `json:"skipped"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Queued) != 2 || len(result.Skipped) != 0 {
+		t.Fatalf("first batch result = %s", first.Body.String())
+	}
+	second := postBatch(true)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second batch status=%d body=%s", second.Code, second.Body.String())
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Queued) != 0 || len(result.Skipped) != 2 {
+		t.Fatalf("second batch result = %s", second.Body.String())
+	}
+	for _, skipped := range result.Skipped {
+		if skipped.Reason != "already_pending" {
+			t.Fatalf("unexpected skip reason: %+v", skipped)
+		}
+	}
+	poll := env.doJSON(t, http.MethodGet,
+		"/agent/"+env.cfg.RelayToken+"/d/rig-a/commands?wait=0", nil, nil)
+	if poll.Code != http.StatusOK || !strings.Contains(poll.Body.String(), `"action":"update_agent"`) {
+		t.Fatalf("batch command poll = %d %s", poll.Code, poll.Body.String())
+	}
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)

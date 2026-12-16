@@ -64,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/api/me", s.handleMe)
 	mux.HandleFunc("/api/dashboard", s.handleDashboard)
+	mux.HandleFunc("/api/commands/batch", s.handleBatchCommands)
 	mux.HandleFunc("/api/commands", s.handleCommands)
 	mux.HandleFunc("/r/", s.handleRelay)
 	mux.HandleFunc("/hook/", s.handleWebhook)

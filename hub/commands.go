@@ -18,6 +18,21 @@ type queuedCommand struct {
 	Value  string `json:"value"`
 }
 
+type batchCommandRequest struct {
+	Action    string   `json:"action"`
+	DeviceIDs []string `json:"device_ids"`
+}
+
+type batchQueuedItem struct {
+	DeviceID  string `json:"device_id"`
+	CommandID int64  `json:"command_id"`
+}
+
+type batchSkippedItem struct {
+	DeviceID string `json:"device_id"`
+	Reason   string `json:"reason"`
+}
+
 func commandValueString(value any) string {
 	switch typed := value.(type) {
 	case string:
@@ -183,6 +198,118 @@ func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyDeviceWaiters(deviceID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "command": command})
+}
+
+func (s *Server) handleBatchCommands(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.validSession(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	if strings.TrimSpace(r.Header.Get("X-Requested-With")) != "btcpuzzle-hub" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "missing request marker"})
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
+	if err != nil {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large"})
+		return
+	}
+	var payload batchCommandRequest
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON"})
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(payload.Action))
+	if action != "update_agent" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported batch action"})
+		return
+	}
+	if len(payload.DeviceIDs) > 2000 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "too many devices in one batch"})
+		return
+	}
+
+	var deviceIDs []string
+	if len(payload.DeviceIDs) == 0 {
+		deviceIDs, err = s.store.listDeviceIDs(r.Context())
+		if err != nil {
+			s.logger.Printf("list devices for batch failed: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "database error"})
+			return
+		}
+	} else {
+		seen := make(map[string]struct{}, len(payload.DeviceIDs))
+		deviceIDs = make([]string, 0, len(payload.DeviceIDs))
+		for _, raw := range payload.DeviceIDs {
+			id := sanitizeDeviceID(raw, "")
+			if id == "unknown" {
+				continue
+			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			deviceIDs = append(deviceIDs, id)
+		}
+	}
+
+	now := unixNow()
+	queued := make([]batchQueuedItem, 0)
+	skipped := make([]batchSkippedItem, 0)
+	for _, deviceID := range deviceIDs {
+		meta, err := s.store.deviceCommandMeta(r.Context(), deviceID)
+		if err != nil {
+			s.logger.Printf("batch device lookup failed for %s: %v", deviceID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "database error"})
+			return
+		}
+		if !meta.Exists {
+			skipped = append(skipped, batchSkippedItem{DeviceID: deviceID, Reason: "not_found"})
+			continue
+		}
+		pending, err := s.store.pendingCommandCount(r.Context(), deviceID)
+		if err != nil {
+			s.logger.Printf("batch pending lookup failed for %s: %v", deviceID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "database error"})
+			return
+		}
+		if pending >= 10 {
+			skipped = append(skipped, batchSkippedItem{DeviceID: deviceID, Reason: "queue_full"})
+			continue
+		}
+		alreadyPending, err := s.store.hasPendingAction(r.Context(), deviceID, action)
+		if err != nil {
+			s.logger.Printf("batch action lookup failed for %s: %v", deviceID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "database error"})
+			return
+		}
+		if alreadyPending {
+			skipped = append(skipped, batchSkippedItem{DeviceID: deviceID, Reason: "already_pending"})
+			continue
+		}
+		command, err := s.store.enqueueCommand(r.Context(), deviceID, action, "", now)
+		if err != nil {
+			s.logger.Printf("batch enqueue failed for %s: %v", deviceID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "database error"})
+			return
+		}
+		s.notifyDeviceWaiters(deviceID)
+		queued = append(queued, batchQueuedItem{DeviceID: deviceID, CommandID: command.ID})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"action":  action,
+		"queued":  queued,
+		"skipped": skipped,
+	})
 }
 
 func (s *Server) handleAgentCommands(w http.ResponseWriter, r *http.Request, deviceID string) {

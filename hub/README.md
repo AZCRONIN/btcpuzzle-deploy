@@ -141,6 +141,7 @@ Hub 模式下安装器会自动启用 `btcpuzzle-reporter.service`。reporter �
 - 线程数：修改当前矿工线程数；BTC 改 `cpu_threads`，XMR 改 `xmr_threads` 并重建 XMRig 配置
 - 自动调优（仅 XMR 模式）：重新检测 CPU 拓扑、内存、HugePages、MSR，重新计算线程与 CPU 绑定并重启 XMRig
 - 暂停/启动挖矿：停止并禁用当前矿工服务，保留所选模式和进度；网页显示“已暂停”，恢复时重新启用并启动同一个矿工
+- 批量更新 Agent：网页顶部一次给全部设备下发 `update_agent`，不停止当前矿工；离线设备上线后自动执行
 - 重启挖矿：重启当前矿工服务
 
 命令会记入 SQLite 命令队列。矿机 reporter 使用 HTTP 长轮询
@@ -149,6 +150,14 @@ Hub 模式下安装器会自动启用 `btcpuzzle-reporter.service`。reporter �
 
 网页端 `/api/commands` 需要有效登录 Cookie 和 `X-Requested-With: btcpuzzle-hub` 请求标记。
 线程数会按 reporter 上报的 `nproc` 逻辑线程总数校验，不能超过设备核心数。
+
+批量更新使用 `POST /api/commands/batch`，请求体：
+
+```json
+{"action":"update_agent","device_ids":[]}
+```
+
+`device_ids` 为空表示全部设备。Hub 会跳过已有待执行更新或待执行命令已满的设备，并在响应中返回 `queued` 和 `skipped`。
 
 ## 环境变量
 

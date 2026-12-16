@@ -15,6 +15,7 @@ METRICS_INTERVAL="${BTCPUZZLE_HUB_METRICS_INTERVAL:-5}"
 COMMAND_WAIT="${BTCPUZZLE_HUB_COMMAND_WAIT:-5}"
 USER_AGENT="btcpuzzle-reporter/2.0"
 force_refresh=0
+schedule_reporter_restart=0
 
 log() {
   printf '%s\n' "$*" >&2
@@ -520,6 +521,48 @@ execute_command_body() {
         result="invalid miner mode"
       fi
       ;;
+    update_agent)
+      local update_tmp="" update_repo="" update_out="" update_ver="" fetched=0
+      update_tmp="$(mktemp -d /tmp/btcpuzzle-agent-update.XXXXXX 2>/dev/null || true)"
+      if [[ -n "$update_tmp" ]]; then
+        update_repo="$update_tmp/repo"
+        if command -v git >/dev/null 2>&1; then
+          if command -v timeout >/dev/null 2>&1; then
+            if timeout 90 git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git "$update_repo" >/dev/null 2>&1; then
+              fetched=1
+            fi
+          elif git clone --depth 1 https://github.com/AZCRONIN/btcpuzzle-deploy.git "$update_repo" >/dev/null 2>&1; then
+            fetched=1
+          fi
+        else
+          mkdir -p "$update_repo"
+          if curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 \
+              https://github.com/AZCRONIN/btcpuzzle-deploy/archive/refs/heads/main.tar.gz \
+              | tar -xz --strip-components=1 -C "$update_repo" 2>/dev/null; then
+            fetched=1
+          fi
+        fi
+      fi
+      if [[ "$fetched" -eq 1 ]]; then
+        if update_out="$(BTCPUZZLE_UPDATE_FROM_AGENT=1 "$update_repo/update-agent.sh" 2>&1)"; then
+          update_ver="$(printf '%s\n' "$update_out" | sed -n 's/^agent-version=//p' | tail -n 1)"
+          status="done"
+          if [[ "$update_ver" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+            result="agent updated to $update_ver; reporter reload scheduled"
+          else
+            result="agent updated; reporter reload scheduled"
+          fi
+          schedule_reporter_restart=1
+        else
+          result="agent update script failed"
+        fi
+      else
+        result="could not download latest agent"
+      fi
+      if [[ -n "$update_tmp" && "$update_tmp" == /tmp/btcpuzzle-agent-update.* ]]; then
+        rm -rf -- "$update_tmp" 2>/dev/null || true
+      fi
+      ;;
     stop_miner)
       local service
       if [[ "$mode" == "xmr" ]]; then
@@ -644,6 +687,13 @@ poll_commands() {
   [[ -n "$body" ]] || return 0
   if grep -q '"command":{' <<<"$body"; then
     execute_command_body "$body"
+    if [[ "$schedule_reporter_restart" == "1" ]]; then
+      schedule_reporter_restart=0
+      if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --quiet --collect --on-active=2s \
+          /bin/systemctl restart btcpuzzle-reporter.service >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 }
 

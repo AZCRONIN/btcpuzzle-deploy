@@ -1039,6 +1039,32 @@ SELECT COUNT(*) FROM commands WHERE device_id = ? AND status IN ('pending', 'del
 	return count, err
 }
 
+func (s *Store) hasPendingAction(ctx context.Context, deviceID, action string) (bool, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM commands
+WHERE device_id = ? AND action = ? AND status IN ('pending', 'delivered')`,
+		deviceID, action).Scan(&count)
+	return count > 0, err
+}
+
+func (s *Store) listDeviceIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT device_id FROM devices ORDER BY device_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (s *Store) enqueueCommand(ctx context.Context, deviceID, action, value string, now int64) (CommandRecord, error) {
 	res, err := s.db.ExecContext(ctx, `
 INSERT INTO commands(device_id, action, value, status, created_at)

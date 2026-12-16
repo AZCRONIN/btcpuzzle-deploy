@@ -465,6 +465,37 @@ async function sendDeviceCommand(deviceID, action, value = "") {
   }
 }
 
+async function confirmUpdateAllAgents() {
+  const total = state.dashboard?.workers?.length || 0;
+  if (!window.confirm(`确认向全部 ${total} 台设备批量下发 Agent 更新？\n\n只更新脚本和服务定义，不会停止当前 BTC/XMR 挖矿；更新完成后 agent 会自动重启加载新版本。离线设备会在下次上线后执行。`)) {
+    return;
+  }
+  const button = byId("update-agents-button");
+  const oldText = button.textContent;
+  button.disabled = true;
+  button.textContent = "下发中…";
+  try {
+    const { response, body } = await request("/api/commands/batch", {
+      method: "POST",
+      body: JSON.stringify({ action: "update_agent", device_ids: [] }),
+    });
+    if (!response.ok) {
+      showToast(`批量更新失败：${body?.error || `HTTP ${response.status}`}`, true);
+      return;
+    }
+    const queued = body?.queued?.length || 0;
+    const skipped = body?.skipped?.length || 0;
+    showToast(`Agent 更新已下发：${queued} 台${skipped > 0 ? `，跳过 ${skipped} 台` : ""}`);
+    window.setTimeout(refreshDashboard, 1500);
+    window.setTimeout(refreshDashboard, 8000);
+  } catch (error) {
+    showToast(`批量更新失败：${error.message || "请求失败"}`, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = oldText;
+  }
+}
+
 function renderKeys(keys) {
   const list = byId("keys-list");
   list.replaceChildren();
@@ -582,6 +613,7 @@ function formatDuration(totalSeconds) {
 
 byId("login-form").addEventListener("submit", login);
 byId("logout-button").addEventListener("click", logout);
+byId("update-agents-button").addEventListener("click", confirmUpdateAllAgents);
 byId("refresh-button").addEventListener("click", refreshDashboard);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && !byId("app-view").hidden) {
