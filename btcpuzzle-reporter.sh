@@ -267,7 +267,7 @@ btcpuzzle_service_active() {
 }
 
 send_metrics() {
-  local mode backend worker threads total_threads puzzle xmr_avail service_active payload
+  local mode backend worker threads total_threads puzzle xmr_avail service_active connected_json payload
   mode="$(current_mode)"
   worker="$(sanitize_id "$(conf_value "$CONF" worker_name)")"
   [[ -n "$worker" ]] || worker="$DEVICE_ID"
@@ -299,11 +299,13 @@ send_metrics() {
       XMR_HP_TOTAL=0
       XMR_CONNECTED=0
     fi
+    connected_json=false
+    [[ "$XMR_CONNECTED" == "1" ]] && connected_json=true
     payload="$(printf '{"device_id":"%s","worker_name":"%s","backend":"cpu","miner_mode":"xmr","xmr_available":%s,"service_active":%s,"puzzle":%s,"cpu_threads":%s,"xmr_hashrate":%s,"xmr_hashrate_1m":%s,"xmr_hashrate_15m":%s,"xmr_shares_good":%s,"xmr_shares_total":%s,"xmr_uptime":%s,"xmr_hugepages_allocated":%s,"xmr_hugepages_total":%s,"xmr_connected":%s}' \
       "$DEVICE_ID" "$worker" "$xmr_avail" "$service_active" "$puzzle" "$threads" \
       "$XMR_HASH" "$XMR_HASH_1M" "$XMR_HASH_15M" \
       "$XMR_SHARES_GOOD" "$XMR_SHARES_TOTAL" "$XMR_UPTIME" \
-      "$XMR_HP_ALLOC" "$XMR_HP_TOTAL" "$XMR_CONNECTED")"
+      "$XMR_HP_ALLOC" "$XMR_HP_TOTAL" "$connected_json")"
   else
     if btcpuzzle_service_active; then
       service_active=true
