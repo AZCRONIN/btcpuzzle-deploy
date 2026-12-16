@@ -114,20 +114,28 @@ func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "set_threads":
-		threads, err := strconv.Atoi(value)
-		if err != nil || threads < 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "线程数必须是数字，0 表示全部逻辑线程"})
-			return
-		}
-		maxThreads := 4096
-		if meta.CPUTotalThreads > 0 {
-			maxThreads = meta.CPUTotalThreads
-		}
-		if threads > maxThreads {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": "线程数不能超过设备逻辑线程总数 " + strconv.Itoa(maxThreads),
-			})
-			return
+		if strings.EqualFold(value, "auto") {
+			if meta.MinerMode != "xmr" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "只有 XMR 模式支持自动调优"})
+				return
+			}
+			value = "auto"
+		} else {
+			threads, err := strconv.Atoi(value)
+			if err != nil || threads < 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "线程数必须是数字，0 表示全部逻辑线程"})
+				return
+			}
+			maxThreads := 4096
+			if meta.CPUTotalThreads > 0 {
+				maxThreads = meta.CPUTotalThreads
+			}
+			if threads > maxThreads {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": "线程数不能超过设备逻辑线程总数 " + strconv.Itoa(maxThreads),
+				})
+				return
+			}
 		}
 
 	case "restart":

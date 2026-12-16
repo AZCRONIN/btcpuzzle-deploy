@@ -265,6 +265,14 @@ function buildWorkerCard(worker) {
   threadsButton.addEventListener("click", () => openThreadsDialog(worker));
   actions.appendChild(threadsButton);
 
+  if (isXmr) {
+    const autoTuneButton = element("button", "card-button", "自动调优");
+    autoTuneButton.type = "button";
+    autoTuneButton.title = "自动检测 CPU 拓扑、内存、HugePages、MSR，并重新生成 XMRig 配置";
+    autoTuneButton.addEventListener("click", () => confirmAutoTuneWorker(worker));
+    actions.appendChild(autoTuneButton);
+  }
+
   const restartButton = element("button", "card-button", isXmr ? "重启 XMR" : "重启 BTC");
   restartButton.type = "button";
   restartButton.addEventListener("click", () => confirmRestartWorker(worker));
@@ -364,6 +372,14 @@ async function confirmRestartWorker(worker) {
   await sendDeviceCommand(worker.device_id, "restart", "");
 }
 
+async function confirmAutoTuneWorker(worker) {
+  const name = workerDisplayName(worker);
+  if (!window.confirm(`确认让 ${name} 自动检测硬件并调优 XMRig？\n会重新计算线程、CPU 绑定、RandomX 模式和 HugePages，并重启 xmrig.service。`)) {
+    return;
+  }
+  await sendDeviceCommand(worker.device_id, "set_threads", "auto");
+}
+
 let toastTimer = null;
 
 function showToast(message, isError = false) {
@@ -393,6 +409,8 @@ async function sendDeviceCommand(deviceID, action, value = "") {
       showToast(`显示名称已改为「${value}」`);
     } else if (action === "switch_miner") {
       showToast(`命令 #${command?.id ?? "?"} 已下发，正在切换到 ${value === "xmr" ? "XMR" : "BTC Puzzle"}…`);
+    } else if (action === "set_threads" && value === "auto") {
+      showToast(`命令 #${command?.id ?? "?"} 已下发，正在自动检测并调优 XMRig…`);
     } else if (command?.status === "done") {
       showToast(`命令 #${command.id} 已完成：${command.result || "ok"}`);
     } else {

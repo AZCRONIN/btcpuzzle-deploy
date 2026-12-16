@@ -668,6 +668,23 @@ func TestXMRMetricsSwitchAndTelegramStatus(t *testing.T) {
 	if out := postSwitch("rig-xmr", "xmr"); out.Code != http.StatusOK {
 		t.Fatalf("switch_miner status=%d body=%s", out.Code, out.Body.String())
 	}
+	postThreads := func(deviceID, value string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/commands", bytes.NewReader(mustJSON(t, map[string]any{
+			"device_id": deviceID,
+			"action":    "set_threads",
+			"value":     value,
+		})))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "btcpuzzle-hub")
+		req.AddCookie(cookie)
+		out := httptest.NewRecorder()
+		env.handler.ServeHTTP(out, req)
+		return out
+	}
+	if out := postThreads("rig-xmr", "auto"); out.Code != http.StatusOK ||
+		!strings.Contains(out.Body.String(), `"value":"auto"`) {
+		t.Fatalf("XMR auto-tune command status=%d body=%s", out.Code, out.Body.String())
+	}
 
 	if rec := env.doJSON(t, http.MethodPost,
 		"/agent/"+env.cfg.RelayToken+"/d/rig-no-xmr/register",
@@ -680,6 +697,9 @@ func TestXMRMetricsSwitchAndTelegramStatus(t *testing.T) {
 	}
 	if out := postSwitch("rig-no-xmr", "xmr"); out.Code != http.StatusConflict {
 		t.Fatalf("switch without XMRig status=%d, want 409", out.Code)
+	}
+	if out := postThreads("rig-no-xmr", "auto"); out.Code != http.StatusBadRequest {
+		t.Fatalf("BTC auto-tune status=%d, want 400", out.Code)
 	}
 
 	srv := newServer(env.cfg, env.store)

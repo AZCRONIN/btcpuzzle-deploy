@@ -52,7 +52,7 @@ go test ./...
 $env:CGO_ENABLED = "0"
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
-go build -trimpath -ldflags "-s -w -X main.version=1.0.0" -o btcpuzzle-hub-linux-amd64 .
+go build -trimpath -ldflags "-s -w -X main.version=1.2.0" -o btcpuzzle-hub-linux-amd64 .
 ```
 
 服务器上不需要安装 Go 编译环境。
@@ -139,6 +139,7 @@ Hub 模式下安装器会自动启用 `btcpuzzle-reporter.service`。reporter �
 
 - 切换矿工：在 `btcpuzzle.service` 与 `xmrig.service` 之间互斥切换
 - 线程数：修改当前矿工线程数；BTC 改 `cpu_threads`，XMR 改 `xmr_threads` 并重建 XMRig 配置
+- 自动调优（仅 XMR 模式）：重新检测 CPU 拓扑、内存、HugePages、MSR，重新计算线程与 CPU 绑定并重启 XMRig
 - 重启挖矿：重启当前矿工服务
 
 命令会记入 SQLite 命令队列。矿机 reporter 使用 HTTP 长轮询

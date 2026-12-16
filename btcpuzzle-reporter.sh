@@ -134,6 +134,9 @@ thread_count_for_mode() {
   local mode="$1" threads
   if [[ "$mode" == "xmr" ]]; then
     threads="$(conf_value "$XMR_CONF" xmr_threads)"
+    if [[ -z "$threads" || "$threads" == "auto" ]]; then
+      threads="$(tr -cd '0-9' < "$XMRIG_HOME/effective-threads" 2>/dev/null || true)"
+    fi
     [[ -n "$threads" ]] || threads="$(conf_value "$CONF" cpu_threads)"
   else
     threads="$(conf_value "$CONF" cpu_threads)"
@@ -517,7 +520,18 @@ execute_command_body() {
       threads="$(sanitize_num "$value")"
       total_threads="$(nproc 2>/dev/null | tr -cd '0-9' | cut -c1-4)"
       [[ -n "$total_threads" ]] || total_threads="4096"
-      if [[ "$value" =~ ^[0-9]{1,4}$ ]] && (( 10#$value <= 4096 && 10#$value <= total_threads )); then
+      if [[ "$mode" == "xmr" && "$value" == "auto" ]]; then
+        if update_conf_key "$XMR_CONF" xmr_threads auto && write_xmrig_config; then
+          if systemctl restart xmrig.service >/dev/null 2>&1 && wait_for_xmrig; then
+            status="done"
+            result="XMRig auto-tuned; miner running"
+          else
+            result="auto-tune updated; XMRig start not confirmed"
+          fi
+        else
+          result="could not update XMRig auto-tune config"
+        fi
+      elif [[ "$value" =~ ^[0-9]{1,4}$ ]] && (( 10#$value <= 4096 && 10#$value <= total_threads )); then
         threads="$((10#$value))"
         if [[ "$mode" == "xmr" ]]; then
           if update_conf_key "$XMR_CONF" xmr_threads "$threads" && write_xmrig_config; then

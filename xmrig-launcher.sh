@@ -24,6 +24,7 @@ the binary by version, and starts it with the supplied arguments.
 
 Options:
   --update-only   Download/verify the latest version and exit
+  --prepare-config Regenerate config.json from hardware detection before starting
   --tag TAG       Use a specific release tag (env: XMRIG_TAG)
   -h, --help      Show this help
 
@@ -34,12 +35,14 @@ EOF
 }
 
 UPDATE_ONLY=0
+PREPARE_CONFIG=0
 TAG="${XMRIG_TAG:-}"
 CLIENT_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --update-only) UPDATE_ONLY=1; shift ;;
+    --prepare-config) PREPARE_CONFIG=1; shift ;;
     --tag)
       [[ $# -ge 2 ]] || die "--tag requires a value"
       TAG="$2"
@@ -164,6 +167,10 @@ chmod 600 "$XMRIG_HOME/current-version" 2>/dev/null || true
 
 if [[ "$UPDATE_ONLY" -eq 1 ]]; then
   exit 0
+fi
+
+if [[ "$PREPARE_CONFIG" -eq 1 && -x "$XMRIG_HOME/config-writer.sh" ]]; then
+  "$XMRIG_HOME/config-writer.sh"
 fi
 
 exec "$VERSIONS_DIR/$TAG/xmrig" "${CLIENT_ARGS[@]}"

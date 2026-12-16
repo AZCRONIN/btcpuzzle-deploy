@@ -53,7 +53,10 @@ Hub 预设中的 `api_url` 和 `api_share_url` 可以使用 `{device_id}`、`{wo
 - XMRig 不直连 SupportXMR，也不直连 `btcpuzzle.info`；它只连接 `https://btc.118878.xyz` 上的 Hub 和 `btc.118878.xyz:8443` 的 XMRig Proxy。
 - 8443 是 `xmrig-proxy` 直接监听的独立原生 TLS 端口，**不需要配置 1Panel/OpenResty 反向代理**；443 继续只给 Puzzle 中心使用。
 - 钱包地址、代理访问密码、XMR 线程数都在 root-only `/opt/btcpuzzle-data/xmr.conf` 和加密预设里，网页不能修改钱包和矿池地址。官方 btcpuzzle 客户端会拒绝未知的 `pool.conf` 字段，所以 XMR 配置必须独立保存。
-- 网页可切换 `BTC Puzzle` / `XMR`、修改当前矿工线程数、重启当前矿工、重命名设备。
+- XMRig 每次服务启动都会检查 GitHub 最新正式版并校验 SHA-256，按版本缓存；下载失败时回退到已安装版本。
+- 自动检测 CPU 物理核心/超线程拓扑、内存、MSR 和 HugePages，自动选择线程数、CPU 绑定、RandomX `fast/light` 模式与 1GB 页策略。
+- 安装/调优时可自动配置并持久化 2MB HugePages（`/etc/sysctl.d/99-xmrig-hugepages.conf`）；MSR 不可用时自动关闭 `rdmsr/wrmsr`，不再输出无意义警告。
+- 网页可切换 `BTC Puzzle` / `XMR`、修改当前矿工线程数、一键“自动调优”、重启当前矿工、重命名设备。
 - 网页约每 5 秒通过 HTTP 上报 XMR 算力、shares、HugePages、连接状态；不使用 WebSocket。
 - Telegram 不主动通知 XMR payout / 上下线；仅 `keyFound` 主动推送，`/status`、`/hashrate`、`/online` 可手动查看 XMR 状态。
 
@@ -67,7 +70,7 @@ xmr_proxy_password=<代理访问密码>
 xmr_threads=auto
 ```
 
-实际预设使用域名 `btc.118878.xyz`。`--threads N` 同时作为 BTC / XMR 默认线程数；也可以用 `--xmr-threads N` 单独指定 XMR 线程数。
+实际预设使用域名 `btc.118878.xyz`。`--threads N` 同时作为 BTC / XMR 默认线程数；也可以用 `--xmr-threads N` 单独指定 XMR 线程数。保持 `xmr_threads=auto` 或网页点击“自动调优”时，会按当前拓扑自动选择：`min(物理核心数, 约 75% 逻辑线程)`，并把线程绑定到对应的 CPU。
 
 VPS 上安装/更新 `xmrig-proxy`（已在 VPS 上执行过一次，之后更新可重复运行）：
 

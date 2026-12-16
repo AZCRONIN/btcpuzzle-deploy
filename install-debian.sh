@@ -32,7 +32,7 @@ Options:
   --preset FILE    Read pre-filled settings from FILE (e.g. decrypted preset config).
                    Skips token/Telegram prompts; backend=ask only prompts if a GPU is found.
   --threads N      CPU worker threads (0 = all logical CPUs). Overrides preset/env.
-  --xmr-threads N  Optional independent XMRig thread count; default follows --threads.
+  --xmr-threads N|auto  Optional independent XMRig thread count; default auto-detects topology.
   --non-interactive  Do not prompt; read values from environment variables.
   --detect-only    Only print detected CPU/GPU and exit.
   -h, --help       Show this help.
@@ -43,7 +43,7 @@ Environment variables for non-interactive mode:
   BTCPUZZLE_PUZZLE           Puzzle number (default: 71)
   BTCPUZZLE_BACKEND          cpu, auto, cuda or opencl (default: detected)
   BTCPUZZLE_THREADS          CPU threads, 0 = all (overrides preset; default: half of nproc)
-  BTCPUZZLE_XMR_THREADS      XMRig CPU threads, 0 = all (optional; default follows BTC threads)
+  BTCPUZZLE_XMR_THREADS      XMRig threads, 0 = all, auto = detect topology (default: auto)
   BTCPUZZLE_XMR_WALLET       Monero wallet address (optional without preset)
   BTCPUZZLE_XMR_PROXY_HOST   XMRig proxy hostname (optional without preset)
   BTCPUZZLE_XMR_PROXY_PORT   XMRig proxy TLS port (optional without preset)
@@ -503,23 +503,22 @@ if [[ -n "$XMR_WALLET" ]]; then
   [[ "$XMR_PROXY_PASSWORD" =~ ^[A-Za-z0-9._~-]{16,128}$ ]] \
     || die "xmr_proxy_password must be 16-128 URL-safe characters."
 
-  xmr_cpu_count="$(nproc)"
-  xmr_default_threads="$(( xmr_cpu_count / 2 ))"
-  (( xmr_cpu_count >= 2 && xmr_default_threads < 2 )) && xmr_default_threads=2
-  (( xmr_default_threads < 1 )) && xmr_default_threads=1
-
   if [[ -n "$XMR_THREADS_OVERRIDE" ]]; then
     XMR_THREADS="$XMR_THREADS_OVERRIDE"
   elif [[ -n "$THREADS_OVERRIDE" ]]; then
     XMR_THREADS="$THREADS"
   elif [[ -n "$EXISTING_XMR_THREADS" && "$RECONFIGURE" -eq 0 ]]; then
     XMR_THREADS="$EXISTING_XMR_THREADS"
-  elif [[ -z "$XMR_THREADS" || "$XMR_THREADS" == "auto" ]]; then
-    XMR_THREADS="$xmr_default_threads"
+  elif [[ -n "$XMR_THREADS" && "$XMR_THREADS" != "auto" ]]; then
+    XMR_THREADS="$XMR_THREADS"
+  else
+    XMR_THREADS="auto"
   fi
-  [[ "$XMR_THREADS" =~ ^[0-9]{1,4}$ ]] && (( 10#$XMR_THREADS <= 4096 )) \
-    || die "xmr_threads must be an integer between 0 and 4096."
-  XMR_THREADS="$((10#$XMR_THREADS))"
+  if [[ "$XMR_THREADS" != "auto" ]]; then
+    [[ "$XMR_THREADS" =~ ^[0-9]{1,4}$ ]] && (( 10#$XMR_THREADS <= 4096 )) \
+      || die "xmr_threads must be auto or an integer between 0 and 4096."
+    XMR_THREADS="$((10#$XMR_THREADS))"
+  fi
 
   if [[ -z "$XMR_API_PORT" ]]; then
     XMR_API_PORT="18080"
@@ -643,7 +642,7 @@ BTCPUZZLE_HOME="$DATA_DIR" "$INSTALL_DIR/btcpuzzle-launcher.sh" --update-only
 
 XMR_CONFIGURED=0
 if [[ -n "$XMR_WALLET" ]]; then
-  BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/config-writer.sh"
+  BTCPUZZLE_HOME="$DATA_DIR" BTCPUZZLE_XMR_CONF="$XMR_CONF" XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/config-writer.sh" --apply-system
   if XMRIG_HOME="$XMRIG_DIR" "$XMRIG_DIR/xmrig-launcher.sh" --update-only; then
     XMR_CONFIGURED=1
   else
@@ -685,8 +684,10 @@ xmrig_service_file="/etc/systemd/system/xmrig.service"
   printf 'Type=simple\n'
   printf 'User=root\n'
   printf 'UMask=0077\n'
+  printf 'Environment=BTCPUZZLE_HOME=%s\n' "$DATA_DIR"
+  printf 'Environment=BTCPUZZLE_XMR_CONF=%s\n' "$XMR_CONF"
   printf 'Environment=XMRIG_HOME=%s\n' "$XMRIG_DIR"
-  printf 'ExecStart=/bin/bash %s/xmrig-launcher.sh --no-color --config %s/config.json\n' "$XMRIG_DIR" "$XMRIG_DIR"
+  printf 'ExecStart=/bin/bash %s/xmrig-launcher.sh --prepare-config --no-color --config %s/config.json\n' "$XMRIG_DIR" "$XMRIG_DIR"
   printf 'Restart=always\n'
   printf 'RestartSec=15\n\n'
   printf '[Install]\n'
@@ -795,6 +796,9 @@ info ""
 info "Backend=$BACKEND, CPU threads=$THREADS, worker=$WORKER, puzzle=$PUZZLE"
 if [[ -n "$XMR_WALLET" ]]; then
   info "XMR: wallet configured, proxy=$XMR_PROXY_HOST:$XMR_PROXY_PORT, threads=$XMR_THREADS, active_mode=$CURRENT_MODE"
+  if [[ -f "$XMRIG_DIR/tuning-summary.txt" ]]; then
+    info "XMR auto-tune: $(tr '\n' ' ' < "$XMRIG_DIR/tuning-summary.txt")"
+  fi
   if [[ "$XMR_CONFIGURED" -eq 1 ]]; then
     info "XMRig ready; switch modes from the Hub web page."
   else
